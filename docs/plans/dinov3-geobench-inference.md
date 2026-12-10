@@ -177,3 +177,14 @@ The DINOv3 code is copied into this project at `third_party/dinov3` (tracked fil
     `ValueError` for that; keep the downloaded file name as is.
   - Tests: `.venv/bin/pytest -q` → 6 passed, 0 failed.
   - Manual: random-init ViT-L/16 (303M params) on MPS, 8×224² batch → (8, 1024) features in 0.85 s.
+- **Phase 2 (2026-12-10): done.**
+  - `dgb/data.py`: `sample_to_rgb` (R,G,B by band name → float32 (3,H,W)), `compute_percentile_stats`
+    (per-band 2/98 percentiles, random pixel subsample per image, seeded), `scale_to_unit` (clip to [0,1]),
+    `GeoBenchRGB` Dataset (scale → bilinear antialiased resize to 224 → SAT mean/std; returns (tensor, int)).
+  - Plan change (simpler than planned): geo-bench issues #28/#29 show the m-eurosat / m-brick-kiln
+    mislabeling only affects storage indices 5–12; B02/B03/B04 are named correctly. So **no band remap is
+    needed for RGB**; a test pins the RGB storage indices instead. Phase 5 still saves an RGB preview to
+    confirm on real data. (m-brick-kiln also ships 8-bit true-colour TCI channels at indices 10–12; not used.)
+  - Multi-label labels (m-bigearthnet) raise `TypeError` for now; handled in Phase 6.
+  - Tests: `tests/test_data.py` uses real geobench `Sample`/`Band` objects (13 Sentinel-2 bands) built in
+    memory. `.venv/bin/pytest -q` → 15 passed, 0 failed.
