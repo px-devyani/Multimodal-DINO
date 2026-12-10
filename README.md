@@ -1,0 +1,62 @@
+# dinov3-geobench
+
+Frozen **DINOv3 ViT-L/16 SAT-493M** on **GEO-Bench v1** with RGB bands only, following the DINOv3 paper's protocol
+(App. D.13). Data is loaded with ServiceNow's `geobench` package. The DINOv3 code is copied into
+`third_party/dinov3` (upstream commit in `third_party/dinov3/UPSTREAM_COMMIT`).
+
+Status: classification works end to end on m-eurosat. The other tasks and segmentation are in
+`docs/plans/dinov3-geobench-inference.md`.
+
+## Setup
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/pytest -q
+```
+
+## 1. Data (one task at a time)
+```bash
+.venv/bin/python scripts/download_task.py m-eurosat            # ~276 MB zip -> ~450 MB
+.venv/bin/python scripts/download_task.py m-NeonTree --benchmark segmentation_v1.0
+```
+Data goes to `$GEO_BENCH_DIR` (default `~/dataset/geobench`), where `geobench` expects it.
+
+## 2. Weights
+Request access to the SAT-493M weights from Meta (DINOv3 downloads page) and put the file in `weights/`.
+**Keep the original file name** (`...sat493m-eadcf0ff.pth`): DINOv3 picks the SAT architecture variant from
+that suffix, and `load_backbone` refuses a renamed ViT-L file.
+
+## 3. Extract features (frozen backbone, cached)
+```bash
+.venv/bin/python scripts/extract_features.py --task m-eurosat \
+    --weights weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth --device mps
+```
+Omit `--weights` for a random-init pipeline check. This writes `features/<task>/stats.json` and
+`features/<task>/<model>-<weights>/{train,valid,test}.npz`.
+
+## 4. Evaluate (kNN + linear probe)
+```bash
+.venv/bin/python scripts/evaluate.py --task m-eurosat \
+    --features features/m-eurosat/dinov3_vitl16-dinov3_vitl16_pretrain_sat493m-eadcf0ff
+```
+This writes `results/<task>/<features>.json` (full sweeps) and appends to `results/summary.csv`, next to the paper's number.
+
+## Protocol
+- **Preprocessing:** RGB bands → per-band 2–98 percentile stretch (computed on train) → resize to 224 →
+  SAT mean/std.
+- **Linear probe (paper App. D.13):** 2400 iterations, batch 32, SGD with cosine LR, LR chosen on valid
+  between 1e-5 and 1. Input is CLS + mean patch token.
+- **kNN:** cosine, exp(sim/0.07)-weighted votes, k chosen on valid.
+- Details and open points are in `docs/research/dinov3-geobench-protocol.md`.
+
+## Results so far (m-eurosat, test top-1 %)
+| Backbone | kNN | Linear | Paper (ViT-L SAT) |
+|---|---|---|---|
+| ViT-L/16, random init (pipeline check) | 51.6 | 43.2 | 94.1 |
+
+## Known GEO-Bench quirks
+- m-eurosat / m-brick-kiln store wrong band names for channels 5–12 (geo-bench issues #28/#29). RGB
+  (B02–B04) is unaffected.
+- m-eurosat `class_names` metadata does not match the labels. Labels follow EuroSAT alphabetical order
+  (0 AnnualCrop, 1 Forest, 2 HerbaceousVegetation, 3 Highway, 4 Industrial, 5 Pasture, 6 PermanentCrop,
+  7 Residential, 8 River, 9 SeaLake), checked visually. Accuracy is unaffected.

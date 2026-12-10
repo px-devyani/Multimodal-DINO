@@ -213,3 +213,17 @@ The DINOv3 code is copied into this project at `third_party/dinov3` (tracked fil
     sweeps and appends to `results/summary.csv` with the paper number), `tests/test_probes.py`.
   - Timing: the full 16-LR × 2400-iteration sweep on eurosat-sized ViT-L features (2000×2048) takes 4.8 s on CPU.
   - Tests: `.venv/bin/pytest -q` → 31 passed, 0 failed.
+- **Phase 5 (2026-12-10): done, except for the SAT-weights run.**
+  - The GEO-Bench Hugging Face repo hosts **one zip per task** (all 12 zips total ~17.6 GB; m-eurosat is 276 MB).
+    `scripts/download_task.py` fetches and unpacks single tasks into `$GEO_BENCH_DIR` (default
+    `~/dataset/geobench`). m-eurosat was downloaded there (453 MB unpacked).
+  - Fixed segmentation keys in `dgb/paper_results.py` to the hosted names: `m-cashew-plant`, `m-chesapeake`.
+  - Real data checks (`tests/test_real_eurosat.py`, skipped without data): 2000/1000/1000 split, 10 classes,
+    3×64×64 RGB.
+  - RGB preview (made with a scratch script, not committed): natural colours, so the band order is confirmed.
+    Finding: geobench's m-eurosat `class_names` are misaligned with the labels (labels follow EuroSAT
+    alphabetical order). Accuracy is unaffected; documented in README.
+  - Pipeline check with a **random-init** ViT-L on MPS. Extraction of 4000 images took ~2 min; evaluation
+    took 6 s. Test top-1: kNN 51.6, linear 43.2 (chance 10, paper 94.1).
+  - Remaining: rerun extract + evaluate with the SAT-493M weights once access is granted.
+  - Tests: `.venv/bin/pytest -q` → 37 passed, 0 failed (including real-data tests).
