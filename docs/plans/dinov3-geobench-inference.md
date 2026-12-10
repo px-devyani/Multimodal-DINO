@@ -200,3 +200,16 @@ The DINOv3 code is copied into this project at `third_party/dinov3` (tracked fil
     rebuilding the model, stats JSON cache, `--help`, and an end-to-end `main()` run on a fake task with ViT-S).
     Added `tests/__init__.py` so tests can share helpers. `.venv/bin/pytest -q` → 21 passed, 0 failed.
   - Not yet run on real GEO-Bench data (none downloaded); that is Phase 5.
+- **Phase 4 (2026-12-10): done.**
+  - Read the paper's App. D.13 (notes in `docs/research/dinov3-geobench-protocol.md`).
+  - Plan change: the sklearn logistic regression is replaced by the paper's probe. That is a torch linear head
+    trained for 2400 iterations at batch 32 with SGD (momentum 0.9) and cosine LR, with the LR picked on valid
+    from a grid over 1e-5…1. Input is CLS + mean patch token, as in DINOv3's linear eval. kNN (cosine,
+    exp(sim/0.07)-weighted votes, k ∈ {5,10,20,50}) is kept as an extra training-free number.
+  - Plan change for Phase 7: the paper uses a **DPT decoder** for GEO-Bench segmentation (LR grid
+    {3e-5, 1e-4, 3e-4, 1e-3}), not a linear head. Phase 7 will be re-planned with that.
+  - New files: `dgb/probes.py`, `dgb/paper_results.py` (the 12 ViT-L SAT numbers; segmentation directory
+    names to confirm in Phase 5), `scripts/evaluate.py` (writes `results/<task>/<features>.json` with full
+    sweeps and appends to `results/summary.csv` with the paper number), `tests/test_probes.py`.
+  - Timing: the full 16-LR × 2400-iteration sweep on eurosat-sized ViT-L features (2000×2048) takes 4.8 s on CPU.
+  - Tests: `.venv/bin/pytest -q` → 31 passed, 0 failed.
