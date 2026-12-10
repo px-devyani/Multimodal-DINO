@@ -4,6 +4,7 @@ torchvision
 numpy
 scikit-learn
 geobench
+safetensors
 # Runtime deps of the vendored DINOv3 code (third_party/dinov3/requirements.txt)
 omegaconf
 ftfy
@@ -12,3 +13,4 @@ termcolor
 torchmetrics
 # Tests
 pytest
+transformers  # only for tests/test_convert.py cross-check against the Hub model

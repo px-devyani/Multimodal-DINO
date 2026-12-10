@@ -4,7 +4,7 @@ Frozen **DINOv3 ViT-L/16 SAT-493M** on **GEO-Bench v1** with RGB bands only, fol
 (App. D.13). Data is loaded with ServiceNow's `geobench` package. The DINOv3 code is copied into
 `third_party/dinov3` (upstream commit in `third_party/dinov3/UPSTREAM_COMMIT`).
 
-Status: classification works end to end on m-eurosat. The other tasks and segmentation are in
+Status: m-eurosat reproduced (93.9 vs. paper 94.1). The other tasks and segmentation are in
 `docs/plans/dinov3-geobench-inference.md`.
 
 ## Setup
@@ -22,9 +22,19 @@ python3 -m venv .venv
 Data goes to `$GEO_BENCH_DIR` (default `~/dataset/geobench`), where `geobench` expects it.
 
 ## 2. Weights
-Request access to the SAT-493M weights from Meta (DINOv3 downloads page) and put the file in `weights/`.
-**Keep the original file name** (`...sat493m-eadcf0ff.pth`): DINOv3 picks the SAT architecture variant from
-that suffix, and `load_backbone` refuses a renamed ViT-L file.
+**From Hugging Face (what we use):** request access at
+https://huggingface.co/facebook/dinov3-vitl16-pretrain-sat493m, log in (`.venv/bin/hf auth login`), then:
+```bash
+.venv/bin/hf download facebook/dinov3-vitl16-pretrain-sat493m --local-dir weights/dinov3-vitl16-sat493m-hf
+.venv/bin/python scripts/convert_hf_weights.py   # -> weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
+```
+The Hub file uses `transformers` parameter names. The converter maps it to DINOv3's layout; its outputs match
+`transformers` to within 3e-6 (checked in `tests/test_convert.py`).
+
+**From Meta's download form:** put the `.pth` in `weights/` as is.
+
+Either way, **keep the name ending in `-eadcf0ff.pth`**. DINOv3 picks the SAT architecture variant from that
+suffix, and `load_backbone` refuses a renamed ViT-L file.
 
 ## 3. Extract features (frozen backbone, cached)
 ```bash
@@ -52,6 +62,7 @@ This writes `results/<task>/<features>.json` (full sweeps) and appends to `resul
 ## Results so far (m-eurosat, test top-1 %)
 | Backbone | kNN | Linear | Paper (ViT-L SAT) |
 |---|---|---|---|
+| **ViT-L/16 SAT-493M (converted from HF)** | 88.8 | **93.9** | 94.1 |
 | ViT-L/16, random init (pipeline check) | 51.6 | 43.2 | 94.1 |
 
 ## Known GEO-Bench quirks

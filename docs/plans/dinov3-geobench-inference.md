@@ -1,7 +1,7 @@
 # Plan: Frozen DINOv3 ViT-L/16 SAT-493M (RGB) inference on GEO-Bench
 - **Date:** 2026-12-10
 - **Research:** none (findings from the chat are summarized under "Background" below)
-- **Status:** Approved (2026-12-10, open questions resolved with the defaults below)
+- **Status:** Approved (2026-12-10, open questions resolved with the defaults below); Phase 5b approved 2026-12-10
 
 ## Goal
 From a new project at `~/Documents/dinov3-geobench`, one command produces GEO-Bench scores for a frozen
@@ -124,6 +124,47 @@ All files are new, under `~/Documents/dinov3-geobench/`.
 - [ ] Verify: run download → extract (ViT-L SAT, MPS) → evaluate; report kNN and probe accuracy against 94.1.
   A sanity run with the public LVD-1689M web weights, or ViT-S, can check the pipeline before the SAT weights arrive.
 
+### Phase 5b (plan update 2026-12-10, approved): convert Hugging Face SAT weights
+**Why:** the SAT-493M ViT-L weights were downloaded from Hugging Face
+(`facebook/dinov3-vitl16-pretrain-sat493m` → `weights/dinov3-vitl16-sat493m-hf/model.safetensors`, 1.2 GB,
+float32). That file uses `transformers` parameter names, so `load_backbone` can't read it.
+
+**What the comparison found** (safetensors header vs. a fresh DINOv3 SAT ViT-L, 415 vs. 370 tensors, both
+303.1M trained parameters):
+- Simple renames: `embeddings.patch_embeddings.*` → `patch_embed.proj.*`, `embeddings.cls_token` → `cls_token`,
+  `embeddings.register_tokens` → `storage_tokens`, `embeddings.mask_token` (1,1,1024) → `mask_token` (1,1024),
+  `layer.N.norm1/2` → `blocks.N.norm1/2`, `layer.N.layer_scale1/2.lambda1` → `blocks.N.ls1/2.gamma`,
+  `layer.N.mlp.up_proj/down_proj` → `blocks.N.mlp.fc1/fc2`, `layer.N.attention.o_proj` → `blocks.N.attn.proj`,
+  `norm` → `norm`.
+- `q_proj`, `k_proj`, `v_proj` (weights) are concatenated into `blocks.N.attn.qkv.weight` (3072×1024). Biases are
+  `q_bias`, zeros for k (HF has no k bias; DINOv3 masks it), and `v_bias`.
+- Buffers not in HF are taken from a freshly built SAT ViT-L: `qkv.bias_mask` (zero on the k part) and
+  `rope_embed.periods` (computed from config; HF config matches: rope_theta 100, rescale 2.0, 4 registers).
+- `local_cls_norm` is not in HF. DINOv3 only uses it **during training on local crops**
+  (`vision_transformer.py:239`), so it has no effect on frozen inference. It is filled with copies of `norm` so
+  that the strict load passes.
+
+**Approach:** convert once, offline, to a DINOv3 `.pth` and load it with the existing `load_backbone`
+(no change to `dgb/backbone.py`).
+- [ ] Tests first (`tests/test_convert.py`):
+  - Round trip on a small random DINOv3 ViT-S. A test helper writes its weights under HF names; converting back
+    gives identical tensors, and `forward_features` outputs are equal. This checks the qkv split/concat, the k-bias
+    zeros, the mask_token reshape and the buffers.
+  - Conversion fails clearly on a missing or unexpected key (no silent partial loads).
+  - **Real check** (skipped unless the downloaded weights and `transformers` are present): load the HF model
+    with `transformers` and our converted model, then run the same image through both. CLS and patch tokens must
+    match within 1e-4. This is the test that proves the conversion is correct.
+  - The converted real file loads strictly via `load_backbone("dinov3_vitl16", weights=...)`.
+- [ ] Changes:
+  - `dgb/convert_hf.py`: `hf_to_dinov3(hf_state_dict, reference_state_dict)`.
+  - `scripts/convert_hf_weights.py`: reads the safetensors and writes
+    `weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth`. The name ends in the SAT hash so DINOv3 builds the SAT
+    variant, and the README notes it is a converted file.
+  - `requirements.txt`: add `safetensors`, plus `transformers` for the verification test only.
+  - `README.md`: a Hugging Face weights section.
+- [ ] Verify: full suite; then rerun extract + evaluate on m-eurosat with the converted weights and compare
+  against the paper's 94.1.
+
 ### Phase 6 (outline, detailed in a plan update): remaining 5 classification tasks
 - m-bigearthnet is multi-label (43 classes): one-vs-rest probe; the metric is set after reading the paper (likely F1).
 - Apply the m-brick-kiln band fix. Loop over tasks and write the summary table with a mean column.
@@ -225,5 +266,19 @@ The DINOv3 code is copied into this project at `third_party/dinov3` (tracked fil
     alphabetical order). Accuracy is unaffected; documented in README.
   - Pipeline check with a **random-init** ViT-L on MPS. Extraction of 4000 images took ~2 min; evaluation
     took 6 s. Test top-1: kNN 51.6, linear 43.2 (chance 10, paper 94.1).
-  - Remaining: rerun extract + evaluate with the SAT-493M weights once access is granted.
+  - Remaining: rerun extract + evaluate with the SAT-493M weights once access is granted (done in Phase 5b).
   - Tests: `.venv/bin/pytest -q` → 37 passed, 0 failed (including real-data tests).
+- **Phase 5b (2026-12-10): done. m-eurosat reproduced.**
+  - `dgb/convert_hf.py`: `hf_to_dinov3` (renames; q/k/v → qkv with a zero k bias; mask_token reshape; buffers
+    copied from a fresh SAT ViT-L; `local_cls_norm` filled from `norm`; fails on missing or unexpected tensors or
+    on shape mismatches), `sat_vitl16_reference`, `convert_file`. `scripts/convert_hf_weights.py` is the CLI.
+  - Added `safetensors` (runtime) and `transformers` (test-only cross-check) to `requirements.txt`; installed
+    versions are safetensors 0.8.0 and transformers 5.27.0.
+  - Converted `weights/dinov3-vitl16-sat493m-hf/model.safetensors` →
+    `weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth` (git-ignored).
+  - **Check against transformers:** CLS and patch tokens match with max |diff| ≈ 3e-6 (typical |value| 0.15).
+  - **m-eurosat with SAT-493M ViT-L/16, test top-1:** linear **93.9** (LR 0.05, val 94.3) vs. paper **94.1**;
+    kNN 88.8 (k=5). The best LR is inside the grid; the full sweep is in
+    `results/m-eurosat/dinov3_vitl16-dinov3_vitl16_pretrain_sat493m-eadcf0ff.json`. Single seed (0).
+  - Tests: `tests/test_convert.py` (round trip, identical features, missing/unexpected keys, local_cls_norm, real
+    cross-check). `.venv/bin/pytest -q` → 43 passed, 0 failed.
