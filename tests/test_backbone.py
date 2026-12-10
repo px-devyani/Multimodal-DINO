@@ -1,0 +1,44 @@
+import pytest
+import torch
+
+from dgb.backbone import DEFAULT_DINOV3_REPO, extract, load_backbone
+
+
+def test_default_repo_is_vendored_copy():
+    assert (DEFAULT_DINOV3_REPO / "hubconf.py").is_file()
+    assert DEFAULT_DINOV3_REPO.parent.name == "third_party"
+
+
+def test_backbone_is_frozen_and_in_eval_mode(tiny_backbone):
+    assert not tiny_backbone.training
+    assert all(not p.requires_grad for p in tiny_backbone.parameters())
+
+
+def test_extract_returns_cls_and_patch_mean(tiny_backbone):
+    x = torch.rand(2, 3, 32, 32)
+    feats = extract(tiny_backbone, x)
+    assert set(feats) == {"cls", "patch_mean"}
+    assert feats["cls"].shape == (2, 384)
+    assert feats["patch_mean"].shape == (2, 384)
+    assert torch.isfinite(feats["cls"]).all()
+
+
+def test_extract_patch_mean_matches_mean_of_patch_tokens(tiny_backbone):
+    x = torch.rand(1, 3, 32, 32)
+    with torch.inference_mode():
+        patches = tiny_backbone.forward_features(x)["x_norm_patchtokens"]
+    assert torch.allclose(extract(tiny_backbone, x)["patch_mean"], patches.mean(dim=1))
+
+
+def test_missing_weights_file_raises_clear_error():
+    with pytest.raises(FileNotFoundError, match="nonexistent"):
+        load_backbone("dinov3_vitl16", weights="/nonexistent/dinov3_vitl16-eadcf0ff.pth")
+
+
+def test_vitl_weights_file_without_hash_in_name_raises_clear_error(tmp_path):
+    # Upstream picks the SAT architecture variant from the "-eadcf0ff.pth" suffix,
+    # so a renamed file must fail early with a helpful message.
+    renamed = tmp_path / "my_sat_weights.pth"
+    renamed.write_bytes(b"")
+    with pytest.raises(ValueError, match="original file name"):
+        load_backbone("dinov3_vitl16", weights=str(renamed))

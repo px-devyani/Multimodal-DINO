@@ -1,0 +1,179 @@
+# Plan: Frozen DINOv3 ViT-L/16 SAT-493M (RGB) inference on GEO-Bench
+- **Date:** 2026-12-10
+- **Research:** none (findings from the chat are summarized under "Background" below)
+- **Status:** Approved (2026-12-10, open questions resolved with the defaults below)
+
+## Goal
+From a new project at `~/Documents/dinov3-geobench`, one command produces GEO-Bench scores for a frozen
+DINOv3 backbone using RGB bands only:
+
+- `extract_features.py --task m-eurosat --weights <path-or-url>` loads the task with the official
+  ServiceNow `geobench` loader, runs the frozen backbone, and caches train/val/test features to disk.
+- `evaluate.py --task m-eurosat` scores those cached features with kNN and a linear probe (hyperparameters
+  picked on val, reported on test) and writes a results JSON/CSV next to the paper's number.
+
+The first target is m-eurosat (paper: 94.1 top-1 for ViT-L/16 SAT). The same code is then extended to all
+12 GEO-Bench v1 tasks in later phases. The DINOv3 repo at `~/Documents/DINOv3` is not modified; it is
+imported with `torch.hub.load(..., source="local")`.
+
+## Background (from research in chat)
+- **Backbone:** `dinov3_vitl16(weights=<path or URL>)` in `DINOv3/dinov3/hub/backbones.py:316` accepts a local
+  path or URL string. `forward_features` returns `x_norm_clstoken` and `x_norm_patchtokens`
+  (`dinov3/models/vision_transformer.py:254`). `dinov3_vits16(pretrained=False)` gives a small randomly
+  initialized model, which the tests use.
+- **SAT normalization:** mean `(0.430, 0.411, 0.296)`, std `(0.213, 0.156, 0.143)` (`DINOv3/README.md` ~line 270).
+- **Loader:** `pip install geobench` (Python ≥ 3.12). `geobench.task_iterator(benchmark_name="classification_v1.0")`,
+  `task.get_dataset(split=..., band_names=("red","green","blue"))`, `sample.pack_to_3d(band_names)` →
+  `(H, W, C)` numpy. Data dir from `$GEO_BENCH_DIR` (default `~/dataset/geobench`). Full download ~57 GB.
+- **Known loader bug:** m-eurosat and m-brick-kiln in `classification_v1.0` have wrong Sentinel-2 band names, so
+  selecting `red/green/blue` by name returns the wrong channels. The geo-bench README gives the corrected order.
+- **Paper targets** (`DINOv3/MODEL_CARD.md` from line 302): ViT-L SAT classification mean 79.6, segmentation mean 74.5.
+  The paper's exact GEO-Bench protocol (Appendix D.13) has not been read yet, so numbers may differ.
+- **Machine:** Apple M5, 16 GB RAM, MPS available, no CUDA. ViT-L fits; ViT-7B does not.
+
+## Out of scope
+- Any change inside `~/Documents/DINOv3`.
+- Fine-tuning the backbone; ViT-7B; multispectral (non-RGB) inputs.
+- Segmentation and the other 5 classification tasks are outlined (Phases 6–7) but get detailed in a plan
+  update after m-eurosat works.
+- Downloading the weights (gated; the user requests access and supplies the path).
+
+## Approach
+Frozen-feature evaluation with features cached to disk:
+
+1. A small `GeoBenchRGB` torch `Dataset` wraps `task.get_dataset(...)`. It selects R,G,B (with the eurosat /
+   brick-kiln band fix), scales raw values to [0,1], resizes to 224×224 (multiple of 16), and applies the SAT
+   mean/std.
+2. Features (CLS token, plus mean of patch tokens) are extracted once per split on MPS and saved as `.npz`.
+3. Classifiers run on CPU over the cached features: kNN (cosine) and a logistic-regression linear probe, with
+   `k` / `C` chosen on val.
+
+Why: caching means the expensive backbone pass runs once, and kNN / probe sweeps take seconds. It also keeps
+backbone code apart from scoring code, so each can be tested on its own. Alternatives: a Lightning loop via
+`get_pytorch_data_module` (heavier, and harder to fit the band fix in); TerraTorch / GEO-Bench-2 (a different
+benchmark from the one the paper reports).
+
+**Raw value scaling (open question 1):** the default is a per-band 2nd–98th percentile stretch computed on the
+train split and clipped to [0,1]. This is the usual way to feed Sentinel-2 into RGB-pretrained models. It is a
+single function, so it can be swapped once the paper's appendix is read.
+
+## Files to change
+All files are new, under `~/Documents/dinov3-geobench/`.
+
+| File | Change | Why |
+|---|---|---|
+| `requirements.txt` | new | torch, torchvision, geobench, scikit-learn, pytest, plus DINOv3's own deps (omegaconf, ftfy, regex, termcolor, torchmetrics) |
+| `README.md` | new | setup, data download, run commands |
+| `dgb/__init__.py` | new | package |
+| `dgb/backbone.py` | new | `load_backbone(name, weights, dinov3_repo)` via `torch.hub` local; `extract(model, x)` → cls, patch-mean |
+| `dgb/data.py` | new | RGB band selection (with eurosat/brick-kiln fix), percentile scaling, resize, SAT normalize; `GeoBenchRGB` Dataset |
+| `dgb/features.py` | new | loop over a DataLoader, save/load `.npz` per split |
+| `dgb/probes.py` | new | kNN and logistic-regression probe with val selection; accuracy metric |
+| `scripts/extract_features.py` | new | CLI for step 2 |
+| `scripts/evaluate.py` | new | CLI for step 3; writes `results/<task>.json` |
+| `scripts/download_task.py` | new | download only the needed task(s) (see open question 2) |
+| `tests/conftest.py` | new | fake geobench task/sample objects; tiny random `dinov3_vits16` fixture |
+| `tests/test_*.py` | new | one test file per module |
+| `docs/plans/dinov3-geobench-inference.md` | this file | plan + progress log |
+
+## Phases
+
+### Phase 1: Project setup + backbone loader
+- [ ] Tests first (`tests/test_backbone.py`):
+  - `load_backbone("dinov3_vits16", weights=None)` returns a model in eval mode with all params `requires_grad=False`.
+  - `extract(model, torch.rand(2,3,32,32))` returns `cls` of shape `(2, 384)` and `patch_mean` of shape `(2, 384)`.
+  - Passing `weights="/nonexistent.pth"` raises a clear `FileNotFoundError`, not a deep hub error.
+- [ ] Changes: create venv (`python3 -m venv .venv`), `requirements.txt`, `dgb/backbone.py`, `tests/conftest.py`
+  (tiny-backbone fixture).
+- [ ] Verify: `.venv/bin/pytest -q`; also `python -c "import geobench"` works.
+
+### Phase 2: RGB data wrapper
+- [ ] Tests first (`tests/test_data.py`, using fake samples, no download):
+  - `select_rgb` returns bands in R,G,B order for a normal Sentinel-2 task, and the corrected channels for m-eurosat.
+  - `percentile_stats` + `scale` map a known array to [0,1] with the expected clip points.
+  - `GeoBenchRGB[i]` returns a float32 tensor `(3,224,224)` and an int label; a constant image at the SAT mean
+    normalizes to ~0.
+- [ ] Changes: `dgb/data.py`.
+- [ ] Verify: `.venv/bin/pytest -q` (full suite).
+
+### Phase 3: Feature extraction + cache
+- [ ] Tests first (`tests/test_features.py`):
+  - Extracting with the tiny backbone over a fake 5-sample dataset writes `train.npz` with `cls (5,384)`,
+    `patch_mean (5,384)`, `labels (5,)`.
+  - A second run loads from cache without calling the model (mocked).
+  - Results are the same on CPU between two runs (determinism in eval mode).
+- [ ] Changes: `dgb/features.py`, `scripts/extract_features.py` (`--task --weights --device mps --batch-size --out`).
+- [ ] Verify: full suite; `scripts/extract_features.py --help`.
+
+### Phase 4: kNN + linear probe
+- [ ] Tests first (`tests/test_probes.py`, synthetic features):
+  - On linearly separable Gaussian clusters, both kNN and the probe reach 1.0 test accuracy.
+  - The hyperparameter is chosen on val: with a crafted val set the selected `k`/`C` differs from the one test
+    would pick, and the reported test score uses the val choice.
+  - Output dict has `task, method, feature, hparam, val_acc, test_acc`.
+- [ ] Changes: `dgb/probes.py` (cosine kNN, k ∈ {5,10,20,50}; `LogisticRegression` on standardized features,
+  C ∈ logspace(-4, 2, 7)), `scripts/evaluate.py` writing `results/<task>.json` and appending `results/summary.csv`
+  with the paper number alongside.
+- [ ] Verify: full suite.
+
+### Phase 5: Real run on m-eurosat (needs data + weights)
+- [ ] Tests first: `tests/test_real_eurosat.py`, skipped unless `$GEO_BENCH_DIR` contains m-eurosat. Checks split
+  sizes (2000/1000/1000), 10 classes, and a 3×64×64 RGB sample.
+- [ ] Changes: `scripts/download_task.py` (download only `classification_v1.0/m-eurosat` from the Hugging Face
+  dataset `recursix/geo-bench-1.0` with `allow_patterns`, if the repo layout allows it), `README.md`.
+- [ ] Verify: run download → extract (ViT-L SAT, MPS) → evaluate; report kNN and probe accuracy against 94.1.
+  A sanity run with the public LVD-1689M web weights, or ViT-S, can check the pipeline before the SAT weights arrive.
+
+### Phase 6 (outline, detailed in a plan update): remaining 5 classification tasks
+- m-bigearthnet is multi-label (43 classes): one-vs-rest probe; the metric is set after reading the paper (likely F1).
+- Apply the m-brick-kiln band fix. Loop over tasks and write the summary table with a mean column.
+
+### Phase 7 (outline, detailed in a plan update): 6 segmentation tasks
+- Frozen backbone, linear head on patch tokens (upsampled), trained briefly on cached patch features; mIoU.
+  m-cashew converted to 6 classes as in the paper.
+
+## Risks
+- **Band order bug** (eurosat / brick-kiln) gives silently wrong colors. Covered by the Phase 2 band-order test
+  and a saved RGB preview in Phase 5.
+- **Scaling choice** changes scores by several points. Isolated in one function, so it can be changed without
+  touching other code.
+- **MPS ops** missing or numerically different. `--device cpu` fallback; tests run on CPU.
+- **Python 3.13 vs geobench / h5py wheels.** Checked in Phase 1; fall back to Python 3.12 if install fails.
+- **Disk space:** the full benchmark is ~57 GB; downloading per task avoids this.
+- **Protocol mismatch** with the paper (unread Appendix D.13) means numbers may land near 94.1 but not on it.
+
+## Open questions
+1. Raw value scaling: is the per-band 2–98 percentile stretch on train OK as the default, or do you want a fixed
+   reflectance scale (for example Sentinel-2 /10000 then ×3.5 clip)?
+2. Downloading only m-eurosat needs a Hugging Face download of just that folder (if the repo layout allows it).
+   Is that OK, or would you rather run the full `geobench-download` (~57 GB)?
+3. Venv: a new `.venv` inside the project with the system Python 3.13 (recommended), or something else (conda,
+   uv, Python 3.12)?
+4. Should the project be a git repo (`git init` in `~/Documents/dinov3-geobench`) so each phase gets a commit?
+5. Should I download the DINOv3 paper PDF (>10 MB, arXiv) to read Appendix D.13 before Phase 4, so the probe
+   settings match the paper?
+
+### Decisions (approved 2026-12-10)
+1. Scaling: per-band 2–98 percentile stretch computed on the train split.
+2. Download: only m-eurosat, from the Hugging Face copy, if one folder can be fetched; otherwise ask again.
+3. Environment: new `.venv` in the project with system Python 3.13.
+4. Git: `git init` in `~/Documents/dinov3-geobench`; one commit per phase.
+5. Paper PDF: download it from arXiv and read Appendix D.13 before Phase 4.
+
+### Plan change (user request, 2026-12-10)
+The DINOv3 code is copied into this project at `third_party/dinov3` (tracked files of commit
+`6876159a11b4df116f30f667f8c9888617df0751`, via `git archive`; commit recorded in
+`third_party/dinov3/UPSTREAM_COMMIT`). `dgb/backbone.py` loads from this copy by default instead of
+`~/Documents/DINOv3`, which stays untouched. Extra files: `third_party/dinov3/`, `.gitignore`, `pytest.ini`.
+
+## Progress log
+- **Phase 1 (2026-12-10): done.**
+  - Env: `.venv` with system Python 3.13.16; torch 2.15.0, torchvision 0.29.2, geobench 1.1.1, h5py 3.16.0,
+    numpy 2.5.5, scikit-learn 1.10.0, pytest 9.2.0. `import geobench` works on 3.13.
+  - `dgb/backbone.py`: `load_backbone(name, weights, repo, device)` (eval, frozen) and `extract()` →
+    `cls`, `patch_mean`.
+  - Finding: for ViT-L, upstream picks the SAT architecture variant from the weights file name
+    (`-eadcf0ff.pth`), so a renamed file would break loading. `load_backbone` now raises a clear
+    `ValueError` for that; keep the downloaded file name as is.
+  - Tests: `.venv/bin/pytest -q` → 6 passed, 0 failed.
+  - Manual: random-init ViT-L/16 (303M params) on MPS, 8×224² batch → (8, 1024) features in 0.85 s.

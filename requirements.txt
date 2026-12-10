@@ -1,0 +1,14 @@
+# Core
+torch
+torchvision
+numpy
+scikit-learn
+geobench
+# Runtime deps of the vendored DINOv3 code (third_party/dinov3/requirements.txt)
+omegaconf
+ftfy
+regex
+termcolor
+torchmetrics
+# Tests
+pytest
