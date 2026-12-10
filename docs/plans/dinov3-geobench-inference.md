@@ -188,3 +188,15 @@ The DINOv3 code is copied into this project at `third_party/dinov3` (tracked fil
   - Multi-label labels (m-bigearthnet) raise `TypeError` for now; handled in Phase 6.
   - Tests: `tests/test_data.py` uses real geobench `Sample`/`Band` objects (13 Sentinel-2 bands) built in
     memory. `.venv/bin/pytest -q` → 15 passed, 0 failed.
+- **Phase 3 (2026-12-10): done.**
+  - `dgb/features.py`: `extract_split` (DataLoader → cls / patch_mean float32, labels int64),
+    `cached_extract` (loads `.npz` if present; takes a model *factory* so a fully cached run never loads the
+    backbone), `load_features`, `load_or_compute_stats` (train-split percentile stats cached as JSON).
+  - `scripts/extract_features.py`: `--task --benchmark --benchmark-dir --weights --model --device --batch-size
+    --size --out`. Layout: `features/<task>/stats.json` (shared by all models) and
+    `features/<task>/<model>-<weights stem | random>/{train,valid,test}.npz`. Train stats are applied to all splits.
+    Omitting `--weights` gives a random-init run for checking the pipeline.
+  - Tests: `tests/test_features.py` (shapes/dtypes, determinism across batch sizes, cache reuse without
+    rebuilding the model, stats JSON cache, `--help`, and an end-to-end `main()` run on a fake task with ViT-S).
+    Added `tests/__init__.py` so tests can share helpers. `.venv/bin/pytest -q` → 21 passed, 0 failed.
+  - Not yet run on real GEO-Bench data (none downloaded); that is Phase 5.
