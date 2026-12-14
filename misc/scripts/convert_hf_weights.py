@@ -11,10 +11,10 @@ import argparse
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))  # so `dgb` imports when run as a script
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))  # so `misc` imports when run as a script
 
-from dgb.convert_hf import convert_file  # noqa: E402
+from misc.convert_hf import convert_file  # noqa: E402
 
 
 def main(argv=None):

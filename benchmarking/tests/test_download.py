@@ -4,12 +4,12 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.fixture
 def dl():
-    spec = importlib.util.spec_from_file_location("download_task", ROOT / "scripts" / "download_task.py")
+    spec = importlib.util.spec_from_file_location("download_task", ROOT / "benchmarking" / "scripts" / "download_task.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -48,7 +48,7 @@ def test_download_skips_existing_task(dl, tmp_path, monkeypatch):
 
 
 def test_paper_keys_match_hosted_task_names():
-    from dgb.paper_results import PAPER_VITL_SAT
+    from benchmarking.paper_results import PAPER_VITL_SAT
 
     # zip names in recursix/geo-bench-1.0 (listed 2026-12-10)
     hosted = {

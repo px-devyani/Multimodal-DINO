@@ -4,8 +4,8 @@ Files come from the Hugging Face dataset recursix/geo-bench-1.0 (the source used
 `geobench-download`) and are unpacked to <root>/<benchmark>/<task>, where geobench looks for them.
 
 Example:
-    python scripts/download_task.py m-eurosat
-    python scripts/download_task.py m-NeonTree --benchmark segmentation_v1.0
+    python benchmarking/scripts/download_task.py m-eurosat
+    python benchmarking/scripts/download_task.py m-NeonTree --benchmark segmentation_v1.0
 """
 
 import argparse

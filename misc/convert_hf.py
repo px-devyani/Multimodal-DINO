@@ -10,7 +10,7 @@ from pathlib import Path
 
 import torch
 
-from dgb.backbone import DEFAULT_DINOV3_REPO
+from misc.backbone import DEFAULT_DINOV3_REPO
 
 # transformers name -> DINOv3 name (non-block tensors)
 _TOP_LEVEL = {

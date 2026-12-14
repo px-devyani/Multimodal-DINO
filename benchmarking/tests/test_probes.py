@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from dgb.probes import (
+from benchmarking.probes import (
     LINEAR_LRS,
     knn_eval,
     linear_probe_eval,
@@ -90,25 +90,25 @@ import subprocess  # noqa: E402
 import sys  # noqa: E402
 from pathlib import Path  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def load_script(name):
-    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    spec = importlib.util.spec_from_file_location(name, ROOT / "benchmarking" / "scripts" / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
 def test_paper_numbers_for_vitl_sat():
-    from dgb.paper_results import PAPER_VITL_SAT
+    from benchmarking.paper_results import PAPER_VITL_SAT
 
     assert PAPER_VITL_SAT["m-eurosat"] == 94.1
     assert len(PAPER_VITL_SAT) == 12  # 6 classification + 6 segmentation tasks
 
 
 def test_evaluate_cli_help():
-    out = subprocess.run([sys.executable, "scripts/evaluate.py", "--help"],
+    out = subprocess.run([sys.executable, "benchmarking/scripts/evaluate.py", "--help"],
                          cwd=ROOT, capture_output=True, text=True, check=True)
     for flag in ("--task", "--features", "--out"):
         assert flag in out.stdout

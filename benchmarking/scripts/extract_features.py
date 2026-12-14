@@ -5,7 +5,7 @@ Output layout:
     <out>/<task>/<tag>/{train,valid,test}.npz   cls, patch_mean, labels
 
 Example:
-    python scripts/extract_features.py --task m-eurosat \
+    python benchmarking/scripts/extract_features.py --task m-eurosat \
         --weights weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth --device mps
 """
 
@@ -14,14 +14,14 @@ import functools
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))  # so `dgb` imports when run as a script
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))  # so `benchmarking` and `misc` import when run as a script
 
 import torch  # noqa: E402
 
-from dgb.backbone import load_backbone  # noqa: E402
-from dgb.data import GeoBenchRGB, sample_to_rgb  # noqa: E402
-from dgb.features import cached_extract, load_or_compute_stats  # noqa: E402
+from misc.backbone import load_backbone  # noqa: E402
+from benchmarking.data import GeoBenchRGB, sample_to_rgb  # noqa: E402
+from benchmarking.features import cached_extract, load_or_compute_stats  # noqa: E402
 
 SPLITS = ("train", "valid", "test")
 

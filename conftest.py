@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from dgb.backbone import load_backbone
+from misc.backbone import load_backbone
 
 
 @pytest.fixture(scope="session")

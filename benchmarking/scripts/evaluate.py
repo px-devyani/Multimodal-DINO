@@ -5,7 +5,7 @@ Reads <features>/{train,valid,test}.npz (from extract_features.py). Writes
 Hyperparameters are chosen on valid; test accuracy is reported for that choice.
 
 Example:
-    python scripts/evaluate.py --task m-eurosat \
+    python benchmarking/scripts/evaluate.py --task m-eurosat \
         --features features/m-eurosat/dinov3_vitl16-dinov3_vitl16_pretrain_sat493m-eadcf0ff
 """
 
@@ -15,12 +15,12 @@ import json
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))  # so `dgb` imports when run as a script
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))  # so `benchmarking` and `misc` import when run as a script
 
-from dgb.features import load_features  # noqa: E402
-from dgb.paper_results import PAPER_VITL_SAT  # noqa: E402
-from dgb.probes import KNN_KS, LINEAR_LRS, knn_eval, linear_probe_eval, probe_input  # noqa: E402
+from benchmarking.features import load_features  # noqa: E402
+from benchmarking.paper_results import PAPER_VITL_SAT  # noqa: E402
+from benchmarking.probes import KNN_KS, LINEAR_LRS, knn_eval, linear_probe_eval, probe_input  # noqa: E402
 
 SUMMARY_FIELDS = ["task", "features", "method", "hparam", "val_acc_pct", "test_acc_pct", "paper_vitl_sat"]
 

@@ -4,10 +4,10 @@ from pathlib import Path
 import pytest
 import torch
 
-from dgb.backbone import extract, load_backbone
-from dgb.convert_hf import hf_to_dinov3
+from misc.backbone import extract, load_backbone
+from misc.convert_hf import hf_to_dinov3
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 HF_SAT_DIR = ROOT / "weights" / "dinov3-vitl16-sat493m-hf"
 
 
@@ -112,7 +112,7 @@ def test_local_cls_norm_filled_from_norm_when_reference_has_it(source_and_fresh)
 @pytest.mark.skipif(not (HF_SAT_DIR / "model.safetensors").is_file(), reason="HF SAT weights not downloaded")
 def test_converted_sat_vitl_matches_transformers(tmp_path):
     transformers = pytest.importorskip("transformers")
-    from dgb.convert_hf import convert_file
+    from misc.convert_hf import convert_file
 
     dst = convert_file(HF_SAT_DIR, tmp_path / "dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth")
     ours = load_backbone("dinov3_vitl16", weights=str(dst))  # strict load inside DINOv3

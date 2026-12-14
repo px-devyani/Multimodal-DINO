@@ -3,6 +3,11 @@
 - **Research:** none (findings from the chat are summarized under "Background" below)
 - **Status:** Approved (2026-12-10, open questions resolved with the defaults below); Phase 5b approved 2026-12-10
 
+> **Paths moved (2026-12-14).** The repo was restructured, see `repo-restructure-finetuning-pipeline.md`:
+> `dgb/` → `benchmarking/` (backbone and converter → `misc/`), `scripts/` → `benchmarking/scripts/`
+> (`convert_hf_weights.py` → `misc/scripts/`), `tests/` → `benchmarking/tests/` and `misc/tests/`.
+> Phases 1–5b below keep the old paths as a record; the open Phases 6–7 use the new ones.
+
 ## Goal
 From a new project at `~/Documents/dinov3-geobench`, one command produces GEO-Bench scores for a frozen
 DINOv3 backbone using RGB bands only:
@@ -165,9 +170,36 @@ float32). That file uses `transformers` parameter names, so `load_backbone` can'
 - [ ] Verify: full suite; then rerun extract + evaluate on m-eurosat with the converted weights and compare
   against the paper's 94.1.
 
-### Phase 6 (outline, detailed in a plan update): remaining 5 classification tasks
-- m-bigearthnet is multi-label (43 classes): one-vs-rest probe; the metric is set after reading the paper (likely F1).
-- Apply the m-brick-kiln band fix. Loop over tasks and write the summary table with a mean column.
+### Phase 6 (plan update 2026-12-10, awaiting approval): remaining 5 classification tasks
+**Already running with the current code (no changes needed):** m-so2sat, m-pv4ger, m-forestnet, m-brick-kiln
+are single-label. They are downloaded, extracted and evaluated with the existing scripts; logs are in
+`results/logs/<task>.log`. The brick-kiln "band fix" is not needed, because RGB is unaffected (see Phase 2).
+
+**Needs code: m-bigearthnet (multi-label).** In geobench each label is a 43-long 0/1 `np.ndarray`
+(`MultiLabelClassification`). Right now `GeoBenchRGB` raises `TypeError` for it.
+- [ ] Tests first:
+  - `benchmarking/tests/test_data.py`: **replace** `test_dataset_rejects_non_integer_label` (it pins the old "not supported
+    yet" behaviour) with `test_dataset_multilabel_returns_float_vector`. A 0/1 array label comes back as a float
+    tensor of shape (43,); other label types still raise `TypeError`.
+  - `benchmarking/tests/test_features.py`: multi-label features are cached as `labels` of shape (N, 43).
+  - `benchmarking/tests/test_probes.py`: on synthetic multi-label data, the linear probe (BCE) and kNN reach micro-F1 1.0; the
+    result carries `"metric": "micro_f1"` (single-label: `"accuracy"`); selection is still on val.
+  - `benchmarking/tests/test_probes.py`: `evaluate.py` writes a `metric` column in `summary.csv`.
+- [ ] Changes:
+  - `benchmarking/data.py`: accept a 0/1 array label → float32 tensor.
+  - `benchmarking/probes.py`: if labels are 2-D, train the same linear head with `BCEWithLogitsLoss` (same 2400 iterations,
+    batch 32, SGD, cosine, LR grid). Predict with sigmoid > 0.5; the metric is micro-F1. kNN averages the
+    neighbours' label vectors (same exp(sim/T) weights) and thresholds at 0.5. Results gain a `metric` field;
+    the existing `val_acc`/`test_acc` keys keep holding the task's metric.
+  - `benchmarking/scripts/evaluate.py`: add a `metric` column to `summary.csv`; print the metric name.
+- [ ] Verify: full suite; then run m-bigearthnet (20k/1k/1k at 120×120, ~10 min extraction) and fill in the
+  classification table with a mean over the 6 tasks.
+
+Open points for Phase 6:
+- The DINOv3 paper does not name the BigEarthNet metric. GEO-Bench reports **F1** for it; micro-F1 at 0.5 is
+  the proposed default.
+- geobench's label docstring mentions "balanced binary-cross-entropy". The paper does not say; plain BCE is the
+  proposed default.
 
 ### Phase 7 (outline, detailed in a plan update): 6 segmentation tasks
 - Frozen backbone, linear head on patch tokens (upsampled), trained briefly on cached patch features; mIoU.
@@ -282,3 +314,15 @@ The DINOv3 code is copied into this project at `third_party/dinov3` (tracked fil
     `results/m-eurosat/dinov3_vitl16-dinov3_vitl16_pretrain_sat493m-eadcf0ff.json`. Single seed (0).
   - Tests: `tests/test_convert.py` (round trip, identical features, missing/unexpected keys, local_cls_norm, real
     cross-check). `.venv/bin/pytest -q` → 43 passed, 0 failed.
+- **Single-label classification runs (2026-12-10): done (no code changes).** SAT-493M ViT-L/16, test top-1, seed 0:
+  | Task | Linear (LR) | kNN (k) | Paper |
+  |---|---|---|---|
+  | m-eurosat | 93.9 (0.05) | 88.8 (5) | 94.1 |
+  | m-so2sat | 56.3 (1.0) | 45.2 (50) | 57.4 |
+  | m-pv4ger | 96.0 (1.0) | 92.4 (10) | 96.0 |
+  | m-forestnet | 57.0 (0.02) | 50.6 (50) | 60.6 |
+  | m-brick-kiln | 96.3 (0.2) | 90.0 (10) | 96.5 |
+  - so2sat and pv4ger picked LR 1.0, the top of the paper's range [1e-5, 1].
+  - forestnet is 3.6 points below the paper; the other tasks are within 1.1 points.
+  - m-eurosat rows appear twice in `results/summary.csv` because it was evaluated twice.
+  - m-bigearthnet is downloaded (14 GB) and waiting for Phase 6.

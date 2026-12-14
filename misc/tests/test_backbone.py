@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from dgb.backbone import DEFAULT_DINOV3_REPO, extract, load_backbone
+from misc.backbone import DEFAULT_DINOV3_REPO, extract, load_backbone
 
 
 def test_default_repo_is_vendored_copy():

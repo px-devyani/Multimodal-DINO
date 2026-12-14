@@ -7,9 +7,9 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from dgb.features import cached_extract, extract_split, load_features, load_or_compute_stats
+from benchmarking.features import cached_extract, extract_split, load_features, load_or_compute_stats
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class TinyImages(Dataset):
@@ -77,7 +77,7 @@ def test_load_or_compute_stats_caches_json(tmp_path):
 
 def test_extract_features_cli_help():
     out = subprocess.run(
-        [sys.executable, "scripts/extract_features.py", "--help"],
+        [sys.executable, "benchmarking/scripts/extract_features.py", "--help"],
         cwd=ROOT, capture_output=True, text=True, check=True,
     )
     for flag in ("--task", "--weights", "--device", "--batch-size", "--out"):
@@ -87,9 +87,9 @@ def test_extract_features_cli_help():
 def test_extract_features_main_end_to_end_on_fake_task(tmp_path, monkeypatch):
     import importlib.util
 
-    from tests.test_data import FakeGeobenchDataset, make_s2_sample
+    from benchmarking.tests.test_data import FakeGeobenchDataset, make_s2_sample
 
-    spec = importlib.util.spec_from_file_location("extract_features", ROOT / "scripts" / "extract_features.py")
+    spec = importlib.util.spec_from_file_location("extract_features", ROOT / "benchmarking" / "scripts" / "extract_features.py")
     script = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(script)
 

@@ -6,7 +6,7 @@ import pytest
 geobench = pytest.importorskip("geobench")
 from geobench.config import GEO_BENCH_DIR  # noqa: E402
 
-from dgb.data import sample_to_rgb  # noqa: E402
+from benchmarking.data import sample_to_rgb  # noqa: E402
 
 TASK_DIR = GEO_BENCH_DIR / "classification_v1.0" / "m-eurosat"
 pytestmark = pytest.mark.skipif(not TASK_DIR.is_dir(), reason=f"m-eurosat not downloaded at {TASK_DIR}")

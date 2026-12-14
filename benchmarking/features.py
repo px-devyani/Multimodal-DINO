@@ -8,8 +8,8 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset
 
-from dgb.backbone import extract
-from dgb.data import compute_percentile_stats
+from misc.backbone import extract
+from benchmarking.data import compute_percentile_stats
 
 
 def extract_split(

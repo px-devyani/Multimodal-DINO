@@ -3,7 +3,7 @@ import pytest
 import torch
 from geobench.dataset import Band, Sample, sentinel2_13_bands
 
-from dgb.data import (
+from benchmarking.data import (
     SAT_MEAN,
     SAT_STD,
     GeoBenchRGB,
