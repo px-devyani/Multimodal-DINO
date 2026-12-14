@@ -5,6 +5,7 @@ numpy
 scikit-learn
 geobench
 safetensors
+h5py  # MMEarth is one HDF5 file (finetuning/data.py)
 # Runtime deps of the vendored DINOv3 code (third_party/dinov3/requirements.txt)
 omegaconf
 ftfy
