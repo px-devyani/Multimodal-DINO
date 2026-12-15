@@ -147,11 +147,11 @@ give the extra bands something to explain. The proposal, following the PDF (p.6,
 - [x] Verify: full suite.
 
 ### Phase 4: Training script
-- [ ] Tests first: `train.py --help`; `main([...])` on synthetic data with ViT-S for 3 steps on CPU writes a
+- [x] Tests first: `train.py --help`; `main([...])` on synthetic data with ViT-S for 3 steps on CPU writes a
   checkpoint containing only adapter tensors, a config JSON and a loss log, and resumes from it.
-- [ ] Changes: `finetuning/scripts/train.py` (`--data --weights --rank --alpha --lr --batch-size --steps --size
+- [x] Changes: `finetuning/scripts/train.py` (`--data --weights --rank --alpha --lr --batch-size --steps --size
   --device --out`, AdamW, cosine schedule with warmup, checkpoints to `weights/finetuned/<run>/`). README section.
-- [ ] Verify: full suite.
+- [x] Verify: full suite.
 
 ### Phase 5: Smoke run on real data
 - [ ] Run a few hundred steps on MMEarth100k with the real ViT-L weights (on this Mac, MPS). Record
@@ -279,3 +279,11 @@ give the extra bands something to explain. The proposal, following the PDF (p.6,
   first version (later version); one view only (two views later); the patch loss covers masked patches only,
   as in DINOv3's iBOT loss; DINOv3's KoLeo regulariser is added at weight 0.1; teacher momentum is a constant
   0.994. The SAT-493M checkpoint was checked and has no DINO/iBOT heads.
+- **Phase 4 (2026-12-15): done, not committed.** Detailed plan and log: `docs/plans/finetuning-phase4-training-script.md`.
+  New: `finetuning/scripts/train.py`, `finetuning/tests/test_train.py`; `README.md` has a finetuning section.
+  `.venv/bin/pytest -q` → 109 passed, 1 skipped. Beyond the Phase 4 text above: a hold-out check with an
+  extra-band-effect measure, `--stop-at`, exact resume, gradient clipping. Defaults: AdamW, lr 2e-4, weight
+  decay 0.04, 10% warmup then cosine, clip 3.0, teacher momentum 0.994, batch 16, 300 steps. To look at in
+  Phase 5: in 20 real steps the student used the extra bands very quickly while its CLS distance to the
+  teacher rose (possible AdamW effect on the zero-initialised kernel; a lower rate for the kernel is the
+  candidate fix).

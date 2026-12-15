@@ -11,7 +11,7 @@ Status: m-eurosat reproduced (93.9 vs. paper 94.1). The other tasks and segmenta
 ```
 misc/            shared by both pipelines: backbone loader, HF weight converter (+ scripts/, tests/)
 benchmarking/    GEO-Bench benchmark: data, features, probes (+ scripts/, tests/)
-finetuning/      DINOv3 finetuning pipeline (so far: MMEarth100k download script, + tests/)
+finetuning/      DINOv3 finetuning: MMEarth data, LoRA + extra-band model, objective, training script (+ tests/)
 third_party/     copied DINOv3 code
 weights/ features/ results/ data/   local data, gitignored, at the repo root
 docs/            research notes and plans
@@ -71,6 +71,39 @@ One HDF5 file plus three JSON files and the licence (CC BY 4.0), from the MMEart
 resumes: rerun the same command after an interruption. `--files` picks single files and `--max-bytes N` stops
 each file after N bytes for a quick check. `MMEARTH_NETWORK_TEST=1 .venv/bin/pytest -q finetuning` runs a test
 against the real server (4 KB file plus the first 1 MB of the HDF5 file).
+
+## Finetuning on MMEarth
+Adapts DINOv3 to 12-band Sentinel-2 (RGB + 9 extra bands) with LoRA and a zero-initialised patch-embedding
+kernel for the extra bands. At step 0 the model equals plain DINOv3 on RGB exactly.
+```bash
+.venv/bin/python finetuning/scripts/train.py --weights weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth \
+    --device mps --out weights/finetuned/smoke                 # 300 steps, batch 16, about 2 s per step on MPS
+.venv/bin/python finetuning/scripts/train.py --weights weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth \
+    --device mps --out weights/finetuned/smoke --resume        # continue a stopped run (same settings)
+```
+- **What trains:** only the LoRA matrices (rank 16 on `attn.qkv` and `attn.proj`) and the extra-band kernel:
+  4,718,592 values, 1.56% of ViT-L. Every DINOv3 weight stays frozen.
+- **Loss** (`finetuning/objective.py`): a moving-average teacher sees the image; the student sees it with some
+  patches masked and matches the teacher's CLS token and masked patch tokens; plus DINOv3's KoLeo regulariser
+  and an anchor that keeps RGB-only features close to plain DINOv3.
+- **Outputs** in `--out`: `checkpoint.pt` (student and teacher adapter tensors, optimiser state, step; about
+  75 MB), `config.json`, and `log.jsonl` with one line per step. Every `--eval-every` steps a `holdout` line
+  gives the loss on held-out regions and `extra_band_effect_*`: how much the features change when the extra
+  bands are zeroed (0 = the extra bands are ignored).
+- `--stop-at N` stops after step N so the run can be resumed later; `--help` lists all settings.
+
+Loading the finetuned model (the teacher's adapter is the one to use, as in DINO):
+```python
+import torch
+from misc.backbone import load_backbone
+from finetuning.model import build_model, load_trainable_state_dict
+
+model = build_model(load_backbone("dinov3_vitl16", "weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth"))
+load_trainable_state_dict(model, torch.load("weights/finetuned/smoke/checkpoint.pt")["teacher"])
+features = model.forward_features(x)  # x: (B, 12, H, W) = R, G, B + 9 extra bands, as finetuning.data.MMEarthS2 returns
+```
+First version, with known limits: one view per image, no band dropout, settings taken from the literature and
+not tuned, and no GEO-Bench evaluation of the finetuned model yet. Plans: `docs/plans/finetuning-*.md`.
 
 ## Protocol
 - **Preprocessing:** RGB bands → per-band 2–98 percentile stretch (computed on train) → resize to 224 →
