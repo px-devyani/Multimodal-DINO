@@ -124,7 +124,7 @@ give the extra bands something to explain. The proposal, following the PDF (p.6,
 ### Phase 2: LoRA and zero-init extra bands
 > **Review rule (user, 2026-12-14):** every line of the LoRA and zero-init code is shown to the user and
 > approved before it is written. Nothing in this phase's files is created or changed without explicit permission.
-- [ ] Tests first (tiny random ViT-S from the existing fixture; no weights needed):
+- [x] Tests first (tiny random ViT-S from the existing fixture; no weights needed):
   - **step-0 equality:** for random RGB and arbitrary extra-band values, `x_norm_clstoken` and
     `x_norm_patchtokens` of the adapted model equal those of the plain backbone on RGB, to float equality;
   - the only parameters with `requires_grad` are the LoRA A/B matrices and the extra-band kernel; the count
@@ -134,8 +134,8 @@ give the extra bands something to explain. The proposal, following the PDF (p.6,
   - `LoRALinear` around a `LinearKMaskedBias` gives the same output as the wrapped module at init;
   - `trainable_state_dict` holds only adapter tensors and round-trips through save/load onto a fresh model;
   - gradients reach the extra-band kernel (the model is not under `inference_mode`).
-- [ ] Changes: `finetuning/lora.py`, `finetuning/model.py`.
-- [ ] Verify: full suite. Manual: build the real ViT-L SAT-493M model on one MMEarth batch and confirm step-0
+- [x] Changes: `finetuning/lora.py`, `finetuning/model.py`.
+- [x] Verify: full suite. Manual: build the real ViT-L SAT-493M model on one MMEarth batch and confirm step-0
   equality and the trainable parameter count (expected about 2.4M LoRA + 9 × 1024 × 256 ≈ 2.4M kernel).
 
 ### Phase 3: Objective
@@ -197,12 +197,23 @@ give the extra bands something to explain. The proposal, following the PDF (p.6,
    with some patches masked and matches the teacher's features (feature-matching loss); plus the RGB anchor term
    that keeps RGB-only features close to frozen DINOv3.
 2. **Extra channels:** the 9 non-RGB Sentinel-2 bands, **L2A samples only**.
-3. **RGB preprocessing:** per-band 2–98 percentile stretch (computed once on the train split), then SAT mean/std.
+3. **RGB preprocessing:** ~~per-band 2–98 percentile stretch~~ changed 2026-12-14 after the real-data check:
+   fixed scale, value / 10,000 × 3.5, clipped to [0, 1], then SAT mean/std. See the progress log.
 4. **Where it runs:** this Mac (MPS) for now, including the smoke run.
 5. **Input size:** 128 px, no resize.
 6. **LoRA:** rank 16, alpha 16, on `attn.qkv` and `attn.proj` of all 24 blocks, MLPs off. Rank stays a
    command-line option.
 7. **L1C / L2A:** L2A only (from decision 2).
+
+## To do when the MMEarth100k download finishes (user asked for a reminder, 2026-12-14)
+- [x] Remind the user to check the open questions below.
+- [x] Run the real-data test: `.venv/bin/pytest -q -s finetuning/tests/test_data.py -k real_mmearth`, then the
+  full suite. Record raw dtype, shape and value range here, and look at an RGB preview.
+- [x] Compare the five file sizes with the server's (h5 = 48,195,407,487 bytes).
+- Open questions at that point:
+  1. ~~Hold-out regions~~ Decided and implemented 2026-12-14: random 10° cells (see progress log).
+  2. **Raw value scale of MMEarth Sentinel-2** (unverified): does the percentile stretch give sensible RGB?
+  3. **Phase 2 start:** LoRA and zero-init code is shown line by line for approval first.
 
 ## Progress log
 - **Phase 1 (2026-12-14): code done, real-data check pending the download.** `.venv/bin/pytest -q` → 60 passed,
@@ -219,3 +230,45 @@ give the extra bands something to explain. The proposal, following the PDF (p.6,
   - No-data pixels are also left out when computing the RGB percentile limits.
   - `s2_type` is a constructor argument (default `"l2a"`), so `"l1c"` can be selected without code changes.
   - Still unverified until the h5 file is complete: raw dtype, shape and value range.
+- **Hold-out validation split (2026-12-14, user decision: random 10° cells).** `finetuning/data.py`:
+  `holdout_mask` and `split="holdout"` in `select_rows` / `MMEarthS2`; `split="train"` now excludes the held-out
+  cells. 5% of the occupied 10°×10° cells, seed 0. `.venv/bin/pytest -q` → 65 passed, 2 skipped (5 new tests;
+  the existing fixture only gained lat/lon fields). On the real `tile_info.json` (all L2A tiles; the exact
+  counts follow `splits.json` once the h5 is readable): 14 of 285 cells held out, **1,921 hold-out and 26,970
+  train tiles**. Held-out cells (south-west corner, lat/lon): (-70,50) (-50,160) (-40,120) (-20,50) (0,-90)
+  (0,30) (30,-10) (30,20) (40,70) (40,80) (50,-140) (60,-20) (60,10) (70,-30). Caveat: the hold-out set is not
+  balanced by biome (biome 2 has 905 of the 1,921 tiles; biomes 12 and 13 have none). The RGB percentile limits
+  are computed on the train part only.
+- **Download finished and real-data check (2026-12-14, 17:03).** All five files match the server's sizes
+  (h5 = 48,195,407,487 bytes; one dropped connection, resumed automatically). The real-data test passes.
+  - `sentinel2` is (99,947, 13, 128, 128) `uint16`; values look like reflectance × 10,000. No-data share 0.15%.
+  - Exact split sizes from `splits.json`: **26,797 train and 1,911 hold-out** L2A tiles.
+  - **Problem: the 2–98 percentile stretch makes most tiles almost black.** On 1,000 train tiles the raw R/G/B
+    percentiles are: 2% ≈ 136/204/88, 50% ≈ 1,052/888/619, 75% ≈ 2,394/1,860/1,378, 90% ≈ 5,700, 98% ≈
+    9,637/9,472/9,680. About 20% of tiles are snow, ice or cloud (median R > 3,000), and they set the 98% limit,
+    so ordinary land (median ≈ 1,000) lands near 0.09 after the stretch. A fixed scale (value / 10,000 × 3.5,
+    clipped) gives natural-looking land but saturates snow and bright desert. Decision 3 needs revisiting.
+  - Test flaw found: the real-data test wrote `rgb_percentiles_l2a.json` (from only 200 tiles) into the data
+    folder, where training would have reused it. The file was deleted; the test needs to stop writing there.
+- **Percentile stretch removed (2026-12-14, user request).** `finetuning/data.py`: `rgb_to_unit` (value / 10,000
+  × 3.5, clipped) replaces the stretch; `MMEarthS2(root, split, s2_type)` no longer takes `rgb_lo` / `rgb_hi`;
+  `load_or_compute_rgb_stats` and its cache file are gone, which also fixes the test that wrote into the data
+  folder. Tests: two percentile tests removed, one fixed-scale test added, the real-data test now asserts that
+  nothing is written to the data folder. `.venv/bin/pytest -q` → 65 passed, 1 skipped (the real-data test now
+  runs). On 1,000 real train tiles through the dataset class: median tile brightness 0.29 on the 0–1 scale
+  (was about 0.09), 6% of tiles still darker than 0.1, 13% of pixels saturated white, and **9% of tiles more
+  than 90% saturated** (snow, ice or cloud; they carry almost no RGB information). Extra bands: mean 0.07,
+  std 1.05, all finite. Consequence: finetuning (fixed scale) and the GEO-Bench code (percentile stretch) now
+  prepare RGB differently. Where the Approach and Phase 1 text above mention the percentile stretch, this entry
+  takes precedence.
+- **Saturated tiles dropped (2026-12-14, user decision).** `finetuning/data.py`: `saturated_fraction`,
+  `load_or_find_saturated_rows` (one-time scan, cached in `<data>/saturated_rows_l2a.json`; the cache is ignored
+  if the threshold or RGB gain differ) and `MMEarthS2(..., drop_saturated=True)`. A tile is dropped when more
+  than 90% of its pixels are white in R, G and B after the fixed scale. Applied after the regional split.
+  `.venv/bin/pytest -q` → 68 passed, 1 skipped (3 new tests). Real data: the scan took 54 s and found 2,021 of
+  28,708 L2A tiles (7.0%). **Final sizes: 24,860 train (1,937 dropped) and 1,827 hold-out (84 dropped).**
+- **Phase 2 (2026-12-14): done, not committed.** Detailed plan and log: `docs/plans/finetuning-phase2-lora-zero-init.md`.
+  New: `finetuning/lora.py`, `finetuning/model.py`, `finetuning/tests/test_lora.py`, `finetuning/tests/test_model.py`,
+  each approved by the user before writing. `.venv/bin/pytest -q` → 85 passed, 1 skipped. Step-0 equality holds
+  exactly on the real ViT-L SAT-493M with 4 MMEarth tiles (CPU); trainable parameters 4,718,592 (1.56% of
+  303,154,176). Difference from the file table above: no separate `forward_features` in `model.py`.
