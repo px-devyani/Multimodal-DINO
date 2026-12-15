@@ -139,12 +139,12 @@ give the extra bands something to explain. The proposal, following the PDF (p.6,
   equality and the trainable parameter count (expected about 2.4M LoRA + 9 × 1024 × 256 ≈ 2.4M kernel).
 
 ### Phase 3: Objective
-- [ ] Tests first: band dropout always keeps RGB or not as configured and zeroes whole channels; masking ratio;
+- [x] Tests first: band dropout always keeps RGB or not as configured and zeroes whole channels; masking ratio;
   EMA update touches only adapter tensors; the loss is 0 when student equals teacher and positive otherwise; the
   RGB anchor is 0 at step 0; a few optimisation steps on a fixed synthetic batch lower the loss.
-- [ ] Changes: `finetuning/objective.py`. Check whether the SAT-493M checkpoint ships DINO/iBOT heads; if it
+- [x] Changes: `finetuning/objective.py`. Check whether the SAT-493M checkpoint ships DINO/iBOT heads; if it
   does, stop and report before choosing the loss.
-- [ ] Verify: full suite.
+- [x] Verify: full suite.
 
 ### Phase 4: Training script
 - [ ] Tests first: `train.py --help`; `main([...])` on synthetic data with ViT-S for 3 steps on CPU writes a
@@ -272,3 +272,10 @@ give the extra bands something to explain. The proposal, following the PDF (p.6,
   each approved by the user before writing. `.venv/bin/pytest -q` → 85 passed, 1 skipped. Step-0 equality holds
   exactly on the real ViT-L SAT-493M with 4 MMEarth tiles (CPU); trainable parameters 4,718,592 (1.56% of
   303,154,176). Difference from the file table above: no separate `forward_features` in `model.py`.
+- **Phase 3 (2026-12-15): done, not committed.** Detailed plan and log: `docs/plans/finetuning-phase3-objective.md`;
+  research: `docs/research/finetuning-objective-hyperparameters.md`. New: `finetuning/objective.py`,
+  `finetuning/tests/test_objective.py`, approved by the user before writing. `.venv/bin/pytest -q` → 100 passed,
+  1 skipped. **Differences from the Phase 3 text above (user decisions, 2026-12-15):** no band dropout in this
+  first version (later version); one view only (two views later); the patch loss covers masked patches only,
+  as in DINOv3's iBOT loss; DINOv3's KoLeo regulariser is added at weight 0.1; teacher momentum is a constant
+  0.994. The SAT-493M checkpoint was checked and has no DINO/iBOT heads.
