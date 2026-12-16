@@ -78,7 +78,7 @@ does, I stop and ask.
 - [x] Verify: `.venv/bin/pytest -q`
 
 ### Phase 1: Comparison script
-- [ ] Tests first (`benchmarking/tests/test_compare_results.py`):
+- [x] Tests first (`benchmarking/tests/test_compare_results.py`):
   - pairs the baseline and finetuned rows of a task and method and computes the delta in points;
   - a task with only one side appears with the other side empty, not dropped;
   - linear-probe rows with different seeds are aggregated to mean ± std (sample std); the delta is the
@@ -87,23 +87,23 @@ does, I stop and ask.
     last one is used; old rows without a seed column read as seed 0;
   - the optional reference column (percentile RGB) is filled when present;
   - output is a markdown table with one row per task × method.
-- [ ] Changes: `benchmarking/scripts/compare_results.py` with args `--summary`, `--baseline TAG`,
+- [x] Changes: `benchmarking/scripts/compare_results.py` with args `--summary`, `--baseline TAG`,
       `--finetuned TAG`, `--reference TAG` (optional), `--tasks`, `--out`. In `evaluate.py`: write `seed` to
       `summary.csv` (migrating the header of the existing file) and to the per-run JSON name; `--skip-knn` so
       seeds 1 and 2 do not repeat the kNN.
-- [ ] Verify: `.venv/bin/pytest -q`
+- [x] Verify: `.venv/bin/pytest -q`
 
 ### Phase 2: Single-label runs and report (no code change)
-- [ ] For m-eurosat, m-brick-kiln, m-so2sat: extract baseline features (`--fixed-rgb`), extract finetuned
+- [x] For m-eurosat, m-brick-kiln, m-so2sat: extract baseline features (`--fixed-rgb`), extract finetuned
       features (`--adapter weights/finetuned/lora3-rgbfrozen-nodrop-anchor --which teacher`), run
       `evaluate.py` on both with seeds 0, 1, 2. Long runs go in the background, logs to `results/logs/`.
-- [ ] Sanity checks before trusting the numbers:
+- [x] Sanity checks before trusting the numbers:
   - baseline `--fixed-rgb` on m-eurosat reproduces the earlier manual check (kNN 87.4, linear 95.3 on test);
   - finetuned features differ from baseline features (the adapter is actually loaded);
   - RGB channels fed to both models are identical.
-- [ ] Generate `docs/results/s2-baseline-vs-finetuned.md` with `compare_results.py`; add the caveats (missing
+- [x] Generate `docs/results/s2-baseline-vs-finetuned.md` with `compare_results.py`; add the caveats (missing
       bands per task, m-eurosat L1C, what the seed std does and does not cover) and label the m-so2sat row as also being GEO-Bench-2 So2Sat.
-- [ ] Verify: `.venv/bin/pytest -q`; table reviewed by you.
+- [x] Verify: `.venv/bin/pytest -q`; table reviewed by you.
 
 ### Phase 3: Multi-label probes
 - [ ] Tests first (`benchmarking/tests/test_probes.py`, additions only):
@@ -179,3 +179,15 @@ does, I stop and ask.
 
 - **Phase 0, 2026-12-16:** pending work committed on `main` (ablation options, MLflow tracking, 12-band
   GEO-Bench evaluation path, plans and research notes). Tests: 164 passed, 1 skipped. No code change.
+- **Phase 1, 2026-12-16:** `compare_results.py` and the seed column in `evaluate.py`. Tests: 175 passed,
+  1 skipped (11 new). Notes: the tests for the `evaluate.py` changes are in `test_compare_results.py`, since
+  `evaluate.py` had no test file; seed 0 keeps the old JSON name (`<tag>.json`), other seeds write
+  `<tag>-seed<N>.json`; `compare_results.py` also takes `--reference-name` for the extra column's title.
+  Checked by hand on a scratch copy of `summary.csv` with three seeds; `results/` itself is untouched.
+- **Phase 2, 2026-12-16:** runs on m-eurosat, m-brick-kiln, m-so2sat; report in
+  `docs/results/s2-baseline-vs-finetuned.md`. Tests: 175 passed, 1 skipped. No code change. Result: the
+  finetuned teacher is not better than the original weights. Linear probe within noise on all three
+  (-0.2, -0.7, -0.4 points); kNN +1.0 (eurosat), +1.5 (brick-kiln), -4.3 (so2sat). Baseline reproduces the
+  earlier m-eurosat check (kNN 87.4, linear 95.3). CLS cosine similarity between the two models is 0.44-0.67,
+  so the adapter is loaded and moves the features far. "Same RGB for both models" holds by construction and
+  was not measured separately. `results/summary.csv` now has the `seed` column.

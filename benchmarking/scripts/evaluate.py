@@ -4,6 +4,9 @@ Reads <features>/{train,valid,test}.npz (from extract_features.py). Writes
 <out>/<task>/<features dir name>.json (full LR / k sweeps) and appends to <out>/summary.csv.
 Hyperparameters are chosen on valid; test accuracy is reported for that choice.
 
+--seed sets the linear probe's initialisation and batch order. A seed other than 0 writes
+<features dir name>-seed<N>.json. kNN does not depend on the seed: pass --skip-knn for the extra seeds.
+
 Example:
     python benchmarking/scripts/evaluate.py --task m-eurosat \
         --features features/m-eurosat/dinov3_vitl16-dinov3_vitl16_pretrain_sat493m-eadcf0ff
@@ -22,7 +25,27 @@ from benchmarking.features import load_features  # noqa: E402
 from benchmarking.paper_results import PAPER_VITL_SAT  # noqa: E402
 from benchmarking.probes import KNN_KS, LINEAR_LRS, knn_eval, linear_probe_eval, probe_input  # noqa: E402
 
-SUMMARY_FIELDS = ["task", "features", "method", "hparam", "val_acc_pct", "test_acc_pct", "paper_vitl_sat"]
+SUMMARY_FIELDS = ["task", "features", "method", "hparam", "val_acc_pct", "test_acc_pct", "paper_vitl_sat", "seed"]
+
+
+def result_name(features_name: str, seed: int) -> str:
+    """File name of one run's JSON. Seed 0 keeps the name used before seeds were recorded."""
+    return f"{features_name}.json" if seed == 0 else f"{features_name}-seed{seed}.json"
+
+
+def append_summary(summary: Path, rows: list[dict]) -> None:
+    """Append rows to summary.csv. A file from before the seed column is rewritten with seed 0 first."""
+    old_rows = []
+    if summary.is_file():
+        with summary.open(newline="") as f:
+            reader = csv.DictReader(f)
+            if reader.fieldnames != SUMMARY_FIELDS:
+                old_rows = [{**r, "seed": r.get("seed") or 0} for r in reader]
+    with summary.open("w" if old_rows else "a", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=SUMMARY_FIELDS)
+        if old_rows or f.tell() == 0:
+            writer.writeheader()
+        writer.writerows(old_rows + rows)
 
 
 def parse_args(argv=None):
@@ -35,6 +58,7 @@ def parse_args(argv=None):
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--ks", type=int, nargs="+", default=list(KNN_KS))
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--skip-knn", action="store_true", help="linear probe only (kNN is the same for every seed)")
     return p.parse_args(argv)
 
 
@@ -46,32 +70,25 @@ def main(argv=None):
         data[split] = (probe_input(feats), feats["labels"])
     xy = [*data["train"], *data["valid"], *data["test"]]
 
-    results = [
-        knn_eval(*xy, ks=args.ks),
-        linear_probe_eval(*xy, lrs=args.lrs, iterations=args.iterations,
-                          batch_size=args.batch_size, seed=args.seed),
-    ]
+    results = [] if args.skip_knn else [knn_eval(*xy, ks=args.ks)]
+    results.append(linear_probe_eval(*xy, lrs=args.lrs, iterations=args.iterations,
+                                     batch_size=args.batch_size, seed=args.seed))
 
-    out_json = args.out / args.task / f"{args.features.name}.json"
+    out_json = args.out / args.task / result_name(args.features.name, args.seed)
     out_json.parent.mkdir(parents=True, exist_ok=True)
     config = {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}
     out_json.write_text(json.dumps({"config": config, "results": results}, indent=2))
 
     summary = args.out / "summary.csv"
-    new_file = not summary.is_file()
-    with summary.open("a", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=SUMMARY_FIELDS)
-        if new_file:
-            writer.writeheader()
-        for r in results:
-            writer.writerow({
-                "task": args.task, "features": args.features.name, "method": r["method"],
-                "hparam": r["hparam"], "val_acc_pct": round(100 * r["val_acc"], 2),
-                "test_acc_pct": round(100 * r["test_acc"], 2),
-                "paper_vitl_sat": PAPER_VITL_SAT.get(args.task, ""),
-            })
-            print(f"[{args.task}] {r['method']:6s} best={r['hparam']}  val={100 * r['val_acc']:.2f}  "
-                  f"test={100 * r['test_acc']:.2f}  (paper ViT-L SAT: {PAPER_VITL_SAT.get(args.task, 'n/a')})")
+    append_summary(summary, [{
+        "task": args.task, "features": args.features.name, "method": r["method"],
+        "hparam": r["hparam"], "val_acc_pct": round(100 * r["val_acc"], 2),
+        "test_acc_pct": round(100 * r["test_acc"], 2),
+        "paper_vitl_sat": PAPER_VITL_SAT.get(args.task, ""), "seed": args.seed,
+    } for r in results])
+    for r in results:
+        print(f"[{args.task}] {r['method']:6s} best={r['hparam']}  val={100 * r['val_acc']:.2f}  "
+              f"test={100 * r['test_acc']:.2f}  (paper ViT-L SAT: {PAPER_VITL_SAT.get(args.task, 'n/a')})")
     print(f"-> {out_json}\n-> {summary}")
 
 

@@ -5,7 +5,7 @@ __pycache__/
 .pytest_cache/
 # Large local outputs
 features/
-results/
+/results/
 weights/
 data/
 mlflow.db
