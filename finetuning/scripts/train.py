@@ -2,15 +2,19 @@
 
 Three models, all built from the same DINOv3 weights:
     reference  plain frozen DINOv3 on RGB, never updated
-    student    adapted model; its LoRA matrices and extra-band kernel are the only tensors that train
+    student    adapted model; its extra-band kernel and its LoRA matrices (--lora-blocks: in the first
+               N blocks, default 0 = no LoRA) are the only tensors that train; with --train-rgb the
+               RGB patch-embedding kernel and bias train too
     teacher    copy of the student whose adapter tensors follow the student's by a moving average
 
-The loss is finetuning.objective.compute_loss (first version: one view, all bands, no band dropout).
+The loss is finetuning.objective.compute_loss (one view; --band-dropout zeroes extra bands for the student).
 
 Output in <out>/:
     checkpoint.pt  adapter tensors of the student and the teacher, optimiser state, step
     config.json    the settings of the run
     log.jsonl      one line per training step, plus one line per hold-out check
+
+With --mlflow-experiment the settings and the numbers of log.jsonl also go to MLflow (finetuning/tracking.py).
 
 Example:
     python finetuning/scripts/train.py --weights weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth \
@@ -37,10 +41,11 @@ from torch.utils.data import DataLoader  # noqa: E402
 from finetuning.data import EXTRA_BANDS, MMEarthS2  # noqa: E402
 from finetuning.model import build_model, load_trainable_state_dict, trainable_state_dict  # noqa: E402
 from finetuning.objective import anchor_distance, compute_loss, ema_update, sample_patch_masks  # noqa: E402
+from finetuning.tracking import NullTracker, start_run  # noqa: E402
 from misc.backbone import load_backbone  # noqa: E402
 
 # A resumed run must use the same values for these as the run it continues.
-RESUME_KEYS = ("model", "rank", "alpha", "steps", "batch_size", "lr", "weight_decay", "warmup", "ema", "seed")
+RESUME_KEYS = ("model", "lora_blocks", "train_rgb", "band_dropout", "rank", "alpha", "steps", "batch_size", "lr", "weight_decay", "warmup", "ema", "seed")
 
 
 def parse_args(argv=None):
@@ -50,6 +55,8 @@ def parse_args(argv=None):
     p.add_argument("--weights", default=None, help="DINOv3 .pth file; omit for random weights (tests only)")
     p.add_argument("--out", required=True, help="output folder, e.g. weights/finetuned/<run>")
     p.add_argument("--device", default="cpu")
+    p.add_argument("--lora-blocks", type=int, default=0, help="LoRA in the first N blocks; 0 = none, up to all")
+    p.add_argument("--train-rgb", action="store_true", help="also train the RGB patch-embedding kernel and bias")
     p.add_argument("--rank", type=int, default=16)
     p.add_argument("--alpha", type=float, default=16.0)
     p.add_argument("--steps", type=int, default=300)
@@ -59,6 +66,7 @@ def parse_args(argv=None):
     p.add_argument("--warmup", type=int, default=None, help="warmup steps; default 10%% of --steps")
     p.add_argument("--clip-grad", type=float, default=3.0)
     p.add_argument("--ema", type=float, default=0.994, help="teacher momentum")
+    p.add_argument("--band-dropout", type=float, default=0.0, help="probability that the student loses an extra band")
     p.add_argument("--koleo-weight", type=float, default=0.1)
     p.add_argument("--anchor-weight", type=float, default=1.0)
     p.add_argument("--eval-every", type=int, default=100, help="steps between hold-out checks; 0 = never")
@@ -68,7 +76,14 @@ def parse_args(argv=None):
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--resume", action="store_true", help="continue from <out>/checkpoint.pt")
     p.add_argument("--stop-at", type=int, default=None, help="stop after this step (resume later); default --steps")
+    p.add_argument("--mlflow-experiment", default=None, help="track the run in this MLflow experiment; omit for no tracking")
+    p.add_argument("--mlflow-uri", default=None, help="MLflow store; default sqlite:///<repo>/mlflow.db")
+    p.add_argument("--run-name", default=None, help="name of the MLflow run; default the name of the --out folder")
     args = p.parse_args(argv)
+    if args.lora_blocks < 0:
+        p.error("--lora-blocks must be 0 or more")
+    if not 0 <= args.band_dropout <= 1:
+        p.error("--band-dropout must be between 0 and 1")
     if args.warmup is None:
         args.warmup = args.steps // 10
     return args
@@ -147,11 +162,34 @@ def main(argv=None):
     args = parse_args(argv)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    config = {k: v for k, v in vars(args).items() if k not in ("resume", "stop_at")}
+    untracked = ("resume", "stop_at", "mlflow_experiment", "mlflow_uri", "run_name")
+    config = {k: v for k, v in vars(args).items() if k not in untracked}
+
+    lora_blocks = range(args.lora_blocks)  # the first N blocks
+    if args.resume:
+        if not (out / "checkpoint.pt").is_file():
+            raise FileNotFoundError(f"--resume: no checkpoint.pt in {out}")
+        saved = json.loads((out / "config.json").read_text())
+        if "lora_blocks" not in saved:
+            # A run from before --lora-blocks existed has LoRA in every block; it continues that way.
+            lora_blocks = None
+            del config["lora_blocks"]
+        saved.setdefault("train_rgb", False)  # runs from before --train-rgb existed had it frozen
+        saved.setdefault("band_dropout", 0.0)  # and no band dropout
+        changed = [k for k in RESUME_KEYS if saved.get(k) != config.get(k)]
+        if changed:
+            raise ValueError(f"--resume: these settings differ from the saved run: {changed}")
 
     seed_everything(args.seed)  # also fixes the random LoRA A matrices
     reference = load_backbone(args.model, args.weights, device=args.device)
-    student = build_model(copy.deepcopy(reference), len(EXTRA_BANDS), args.rank, args.alpha)
+    student = build_model(
+        copy.deepcopy(reference),
+        len(EXTRA_BANDS),
+        args.rank,
+        args.alpha,
+        lora_blocks=lora_blocks,
+        train_rgb=args.train_rgb,
+    )
     # The teacher keeps the student's requires_grad flags so that trainable_state_dict works on it;
     # it only ever runs under no_grad and is never given to the optimiser.
     teacher = copy.deepcopy(student)
@@ -162,12 +200,6 @@ def main(argv=None):
 
     start = 0
     if args.resume:
-        if not (out / "checkpoint.pt").is_file():
-            raise FileNotFoundError(f"--resume: no checkpoint.pt in {out}")
-        saved = json.loads((out / "config.json").read_text())
-        changed = [k for k in RESUME_KEYS if saved[k] != config[k]]
-        if changed:
-            raise ValueError(f"--resume: these settings differ from the saved run: {changed}")
         checkpoint = torch.load(out / "checkpoint.pt")
         load_trainable_state_dict(student, checkpoint["student"])
         load_trainable_state_dict(teacher, checkpoint["teacher"])
@@ -175,6 +207,13 @@ def main(argv=None):
         start = checkpoint["step"]
         print(f"resumed from step {start}")
     (out / "config.json").write_text(json.dumps(config, indent=2))
+
+    tracker = NullTracker()
+    if args.mlflow_experiment:
+        tracker = start_run(args.mlflow_experiment, args.run_name or out.name, out, args.mlflow_uri, args.resume)
+        if start == 0:  # MLflow refuses to change a setting it already holds, so a resumed run logs none
+            tracker.log_params(config)
+            tracker.log_file(out / "config.json")
 
     train_set = MMEarthS2(args.data, split="train")
     batches = StepBatches(len(train_set), args.batch_size, start, args.steps, args.seed)
@@ -193,7 +232,7 @@ def main(argv=None):
 
     stop = args.steps if args.stop_at is None else min(args.stop_at, args.steps)
     step, began = start, time.time()
-    with open(out / "log.jsonl", "a") as log:
+    with tracker, open(out / "log.jsonl", "a") as log:
         for x in loader:  # (B, 3 + 9, H, W): R, G, B, then the extra bands
             if step >= stop:
                 break
@@ -203,7 +242,14 @@ def main(argv=None):
             masks = sample_patch_masks(x.shape[0], grid)
 
             parts = compute_loss(
-                student, teacher, reference, x, masks, koleo_weight=args.koleo_weight, anchor_weight=args.anchor_weight
+                student,
+                teacher,
+                reference,
+                x,
+                masks,
+                koleo_weight=args.koleo_weight,
+                anchor_weight=args.anchor_weight,
+                band_dropout=args.band_dropout,
             )
             lr = lr_at(step, args.lr, args.warmup, args.steps)
             for group in optimiser.param_groups:
@@ -218,6 +264,7 @@ def main(argv=None):
             record = {"step": step, **{k: v.item() for k, v in parts.items()}, "lr": lr}
             record["seconds"] = round(time.time() - began, 1)
             log.write(json.dumps(record) + "\n")
+            tracker.log_metrics({k: v for k, v in record.items() if k != "step"}, step)
             if step == 1 or step % 10 == 0:
                 print(record)
 
@@ -226,6 +273,7 @@ def main(argv=None):
                     student, teacher, reference, eval_batches, eval_masks, args.koleo_weight, args.anchor_weight
                 )
                 log.write(json.dumps({"step": step, "holdout": result}) + "\n")
+                tracker.log_metrics(result, step, prefix="holdout/")
                 print({"step": step, "holdout": result})
             log.flush()
 

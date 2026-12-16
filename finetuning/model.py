@@ -1,7 +1,8 @@
 """DINOv3 with extra input bands: zero-initialised extra-band patch embedding + LoRA.
 
 At step 0 the adapted model gives exactly the plain backbone's output on the RGB channels.
-Only the extra-band kernel and the LoRA matrices train; every original weight stays frozen.
+Only the extra-band kernel and the LoRA matrices train; every original weight stays frozen, unless
+train_rgb=True, which also trains the original RGB patch-embedding kernel and bias.
 """
 
 from torch import Tensor, nn
@@ -9,6 +10,7 @@ from torch import Tensor, nn
 from finetuning.lora import ATTN_TARGETS, add_lora
 
 EXTRA_KERNEL = "patch_embed.extra.weight"
+RGB_PATCH_EMBED = ("patch_embed.rgb.proj.weight", "patch_embed.rgb.proj.bias")  # DINOv3's own, pretrained
 
 
 class ZeroInitExtraBands(nn.Module):
@@ -39,19 +41,32 @@ def _is_adapter(name: str) -> bool:
 
 
 def build_model(
-    backbone: nn.Module, n_extra: int = 9, rank: int = 16, alpha: float = 16.0, targets=ATTN_TARGETS
+    backbone: nn.Module,
+    n_extra: int = 9,
+    rank: int = 16,
+    alpha: float = 16.0,
+    targets=ATTN_TARGETS,
+    lora_blocks=None,
+    train_rgb: bool = False,
 ) -> nn.Module:
-    """Add the extra-band patch embedding and LoRA to a loaded backbone, in place, and return it."""
+    """Add the extra-band patch embedding and LoRA to a loaded backbone, in place, and return it.
+
+    lora_blocks: indices of the blocks that get LoRA; None means every block, an empty list none
+    (then the extra-band kernel is the only trainable tensor).
+    train_rgb: also train the original RGB patch-embedding kernel and bias. They start from DINOv3's
+    values, so the output at step 0 is the same either way.
+    """
     backbone.patch_embed = ZeroInitExtraBands(backbone.patch_embed, n_extra)
-    add_lora(backbone, rank, alpha, targets)
+    add_lora(backbone, rank, alpha, targets, lora_blocks)
     for name, param in backbone.named_parameters():
-        param.requires_grad = _is_adapter(name)
+        param.requires_grad = _is_adapter(name) or (train_rgb and name in RGB_PATCH_EMBED)
     # Stay in eval mode also while training: in train mode DINOv3 jitters the RoPE coordinates.
     return backbone.eval()
 
 
 def trainable_state_dict(model: nn.Module) -> dict[str, Tensor]:
-    """Copies of the trainable tensors only (extra-band kernel and LoRA matrices), on the CPU."""
+    """Copies of the trainable tensors only (extra-band kernel, LoRA matrices, and the RGB patch
+    embedding if it trains), on the CPU."""
     return {name: p.detach().cpu().clone() for name, p in model.named_parameters() if p.requires_grad}
 
 

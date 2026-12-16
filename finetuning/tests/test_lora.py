@@ -73,6 +73,41 @@ def test_add_lora_wraps_attention_layers_and_keeps_the_output(tiny_backbone):
     assert torch.equal(got["x_norm_patchtokens"], want["x_norm_patchtokens"])
 
 
+def test_add_lora_wraps_only_the_chosen_blocks(tiny_backbone):
+    model = copy.deepcopy(tiny_backbone)
+    names = add_lora(model, blocks=[0, 1])
+
+    assert names == ["blocks.0.attn.qkv", "blocks.0.attn.proj", "blocks.1.attn.qkv", "blocks.1.attn.proj"]
+    for i, blk in enumerate(model.blocks):
+        assert isinstance(blk.attn.qkv, LoRALinear) == (i < 2)
+        assert isinstance(blk.attn.proj, LoRALinear) == (i < 2)
+    n_lora = sum(p.numel() for name, p in model.named_parameters() if ".lora_" in name)
+    assert n_lora == 2 * 16 * (384 + 1152 + 384 + 384)  # 2 of the 12 blocks
+
+    x = torch.randn(2, 3, 64, 64)
+    with torch.no_grad():
+        want = tiny_backbone.forward_features(x)
+        got = model.forward_features(x)
+    assert torch.equal(got["x_norm_clstoken"], want["x_norm_clstoken"])
+    assert torch.equal(got["x_norm_patchtokens"], want["x_norm_patchtokens"])
+
+
+def test_add_lora_with_no_blocks_changes_nothing(tiny_backbone):
+    model = copy.deepcopy(tiny_backbone)
+
+    assert add_lora(model, blocks=[]) == []
+    assert not any(isinstance(m, LoRALinear) for m in model.modules())
+    assert set(model.state_dict()) == set(tiny_backbone.state_dict())
+
+
+def test_add_lora_rejects_block_indices_outside_the_model(tiny_backbone):
+    for blocks in ([12], [0, 99], [-1]):  # the tiny backbone has blocks 0..11
+        model = copy.deepcopy(tiny_backbone)
+        with pytest.raises(ValueError, match="outside 0..11"):
+            add_lora(model, blocks=blocks)
+        assert not any(isinstance(m, LoRALinear) for m in model.modules())  # nothing was wrapped before the error
+
+
 def test_add_lora_can_also_wrap_the_mlp(tiny_backbone):
     model = copy.deepcopy(tiny_backbone)
     names = add_lora(model, targets=("qkv", "proj", "fc1", "fc2"))

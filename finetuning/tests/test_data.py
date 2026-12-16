@@ -59,6 +59,19 @@ def fake_dir(tmp_path):
     return tmp_path
 
 
+def test_extra_band_stats_are_in_extra_band_order(fake_dir):
+    from finetuning.data import extra_band_stats
+
+    # The fake statistics have mean 10 x (storage index) for L2A and 20 x for L1C.
+    # EXTRA_BANDS B1 B5 B6 B7 B8A B8 B9 B11 B12 are stored at 0 4 5 6 7 8 9 11 12.
+    mean, std = extra_band_stats(fake_dir)
+    assert mean.tolist() == [0, 40, 50, 60, 70, 80, 90, 110, 120] and std.tolist() == [2.0] * 9
+    assert mean.dtype == np.float32
+
+    mean, std = extra_band_stats(fake_dir, s2_type="l1c")
+    assert mean.tolist() == [0, 80, 100, 120, 140, 160, 180, 220, 240] and std.tolist() == [4.0] * 9
+
+
 def test_band_lists():
     assert RGB_BANDS == ("B4", "B3", "B2")
     assert EXTRA_BANDS == ("B1", "B5", "B6", "B7", "B8A", "B8", "B9", "B11", "B12")

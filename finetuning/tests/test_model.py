@@ -7,6 +7,7 @@ from torch import nn
 
 from finetuning.model import (
     EXTRA_KERNEL,
+    RGB_PATCH_EMBED,
     ZeroInitExtraBands,
     build_model,
     load_trainable_state_dict,
@@ -85,6 +86,93 @@ def test_step0_output_equals_plain_backbone_on_rgb(tiny_backbone):
         got_cls, got_patch = features(model, x)
     assert torch.equal(got_cls, want_cls)
     assert torch.equal(got_patch, want_patch)
+
+
+@pytest.mark.parametrize("lora_blocks", [[], [0], [0, 1, 2]])
+def test_step0_equality_holds_for_any_number_of_lora_blocks(tiny_backbone, lora_blocks):
+    model = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, lora_blocks=lora_blocks)
+    x = torch.randn(2, 3 + N_EXTRA, 64, 64)
+
+    with torch.no_grad():
+        want_cls, want_patch = features(tiny_backbone, x[:, :3])
+        got_cls, got_patch = features(model, x)
+    assert torch.equal(got_cls, want_cls)
+    assert torch.equal(got_patch, want_patch)
+
+
+def test_lora_blocks_choose_which_blocks_train(tiny_backbone):
+    model = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, lora_blocks=[0, 1, 2])
+    trainable = {name for name, p in model.named_parameters() if p.requires_grad}
+
+    assert EXTRA_KERNEL in trainable
+    assert len(trainable) == 1 + 2 * 2 * 3  # kernel + (A, B) for qkv and proj in 3 blocks
+    lora = trainable - {EXTRA_KERNEL}
+    assert all(name.startswith(("blocks.0.", "blocks.1.", "blocks.2.")) for name in lora)
+
+
+def test_without_lora_blocks_the_extra_kernel_is_the_only_trainable_tensor(tiny_backbone):
+    model = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, lora_blocks=[])
+
+    assert {name for name, p in model.named_parameters() if p.requires_grad} == {EXTRA_KERNEL}
+    assert set(trainable_state_dict(model)) == {EXTRA_KERNEL}
+
+
+def test_train_rgb_adds_the_rgb_patch_embedding_to_the_trainable_tensors(tiny_backbone):
+    frozen = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, lora_blocks=[])
+    model = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, lora_blocks=[], train_rgb=True)
+
+    assert set(trainable_state_dict(frozen)) == {EXTRA_KERNEL}  # the default keeps RGB frozen
+    assert set(trainable_state_dict(model)) == {EXTRA_KERNEL, *RGB_PATCH_EMBED}
+    assert model.patch_embed.rgb.proj.weight.shape == (384, 3, 16, 16)
+    assert model.patch_embed.rgb.proj.bias.shape == (384,)
+
+    x = torch.randn(2, 3 + N_EXTRA, 64, 64)
+    with torch.no_grad():
+        want_cls, want_patch = features(tiny_backbone, x[:, :3])
+        got_cls, got_patch = features(model, x)
+    assert torch.equal(got_cls, want_cls)  # step-0 equality does not depend on what trains
+    assert torch.equal(got_patch, want_patch)
+
+
+def test_train_rgb_one_step_changes_only_the_patch_embedding(tiny_backbone):
+    torch.manual_seed(0)
+    model = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, lora_blocks=[], train_rgb=True)
+    before = {k: v.clone() for k, v in model.state_dict().items()}
+    x = torch.randn(2, 3 + N_EXTRA, 64, 64)
+
+    optimiser = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr=0.1, weight_decay=0.1)
+    cls, patch = features(model, x)
+    (cls.square().mean() + patch.square().mean()).backward()
+    optimiser.step()
+
+    after = model.state_dict()
+    changed = {k for k in before if not torch.equal(before[k], after[k])}
+    assert changed == {EXTRA_KERNEL, *RGB_PATCH_EMBED}
+    # The model was built on a copy, so the plain backbone it came from still has DINOv3's kernel.
+    assert torch.equal(tiny_backbone.patch_embed.proj.weight, before["patch_embed.rgb.proj.weight"])
+
+
+def test_train_rgb_state_round_trips_and_needs_a_model_built_the_same_way(tiny_backbone):
+    torch.manual_seed(0)
+    model = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, lora_blocks=[0], train_rgb=True)
+    with torch.no_grad():
+        for p in model.parameters():
+            if p.requires_grad:
+                p.add_(torch.randn_like(p) * 0.02)  # stand-in for training
+    state = trainable_state_dict(model)
+
+    fresh = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, lora_blocks=[0], train_rgb=True)
+    load_trainable_state_dict(fresh, state)
+    x = torch.randn(2, 3 + N_EXTRA, 64, 64)
+    with torch.no_grad():
+        want_cls, want_patch = features(model, x)
+        got_cls, got_patch = features(fresh, x)
+    assert torch.equal(got_cls, want_cls)
+    assert torch.equal(got_patch, want_patch)
+
+    rgb_frozen = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, lora_blocks=[0])
+    with pytest.raises(ValueError, match="unexpected"):
+        load_trainable_state_dict(rgb_frozen, state)
 
 
 def test_only_the_adapters_are_trainable(tiny_backbone):

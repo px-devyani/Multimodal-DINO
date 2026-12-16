@@ -50,6 +50,14 @@ def _load_json(root: Path, suffix: str) -> dict:
     return json.loads(_one_file(root, f"*_{suffix}.json").read_text())
 
 
+def extra_band_stats(root, s2_type: str = "l2a") -> tuple[np.ndarray, np.ndarray]:
+    """MMEarth's mean and std of EXTRA_BANDS, in that order, from the band_stats file in `root`."""
+    stats = _load_json(Path(root), "band_stats")[f"sentinel2_{s2_type}"]
+    mean = np.asarray(stats["mean"], dtype=np.float32)[EXTRA_IDX]
+    std = np.asarray(stats["std"], dtype=np.float32)[EXTRA_IDX]
+    return mean, std
+
+
 def holdout_mask(
     lats, lons, fraction: float = HOLDOUT_FRACTION, seed: int = HOLDOUT_SEED, cell_deg: float = HOLDOUT_CELL_DEG
 ) -> np.ndarray:
@@ -135,9 +143,8 @@ class MMEarthS2(Dataset):
             saturated = set(load_or_find_saturated_rows(self.root, s2_type))
             self.rows = [row for row in self.rows if row not in saturated]
 
-        stats = _load_json(self.root, "band_stats")[f"sentinel2_{s2_type}"]
-        self.extra_mean = np.asarray(stats["mean"], dtype=np.float32)[EXTRA_IDX, None, None]
-        self.extra_std = np.asarray(stats["std"], dtype=np.float32)[EXTRA_IDX, None, None]
+        mean, std = extra_band_stats(self.root, s2_type)
+        self.extra_mean, self.extra_std = mean[:, None, None], std[:, None, None]
         self.sat_mean = np.asarray(SAT_MEAN, dtype=np.float32)[:, None, None]
         self.sat_std = np.asarray(SAT_STD, dtype=np.float32)[:, None, None]
         self._h5 = None  # opened on first read, so each DataLoader worker gets its own handle

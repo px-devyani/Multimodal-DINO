@@ -28,14 +28,26 @@ class LoRALinear(nn.Module):
         return self.base(x) + self.scale * self.lora_b(self.lora_a(x))
 
 
-def add_lora(model: nn.Module, rank: int = 16, alpha: float = 16.0, targets=ATTN_TARGETS) -> list[str]:
-    """Wrap the target linear layers of every transformer block, in place. Returns the wrapped names."""
+def add_lora(
+    model: nn.Module, rank: int = 16, alpha: float = 16.0, targets=ATTN_TARGETS, blocks=None
+) -> list[str]:
+    """Wrap the target linear layers of the transformer blocks, in place. Returns the wrapped names.
+
+    blocks: indices of the blocks that get LoRA, counted from the input; None means every block.
+    """
     unknown = set(targets) - set(ATTN_TARGETS + MLP_TARGETS)
     if unknown:
         raise ValueError(f"Unknown LoRA targets {sorted(unknown)}; choose from {ATTN_TARGETS + MLP_TARGETS}")
 
+    n_blocks = len(model.blocks)
+    blocks = range(n_blocks) if blocks is None else list(blocks)
+    outside = [i for i in blocks if not 0 <= i < n_blocks]
+    if outside:
+        raise ValueError(f"LoRA block indices {outside} are outside 0..{n_blocks - 1}")
+
     wrapped = []
-    for i, blk in enumerate(model.blocks):
+    for i in blocks:
+        blk = model.blocks[i]
         for target in targets:
             parent_name = "attn" if target in ATTN_TARGETS else "mlp"
             parent = getattr(blk, parent_name)

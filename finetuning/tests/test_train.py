@@ -55,7 +55,8 @@ def data_dir(tmp_path):
 
 def run_args(data_dir, out, *extra):
     base = ["--data", str(data_dir), "--model", "dinov3_vits16", "--out", str(out), "--batch-size", "4"]
-    return base + ["--workers", "0", "--eval-every", "0", "--save-every", "100", *extra]
+    # LoRA in 2 blocks, so that these tests also train LoRA matrices; the script's default is none.
+    return base + ["--workers", "0", "--eval-every", "0", "--save-every", "100", "--lora-blocks", "2", *extra]
 
 
 def read_log(out):
@@ -103,8 +104,9 @@ def test_three_steps_write_config_log_and_an_adapter_only_checkpoint(train, data
     checkpoint = torch.load(out / "checkpoint.pt")
     assert checkpoint["step"] == 3
     torch.manual_seed(0)
-    fresh = build_model(load_backbone("dinov3_vits16"), n_extra=9)
+    fresh = build_model(load_backbone("dinov3_vits16"), n_extra=9, lora_blocks=[0, 1])
     expected = {name for name, p in fresh.named_parameters() if p.requires_grad}
+    assert len(expected) == 1 + 2 * 2 * 2  # kernel + (A, B) for qkv and proj in blocks 0 and 1
     assert set(checkpoint["student"]) == expected
     assert set(checkpoint["teacher"]) == expected
     load_trainable_state_dict(fresh, checkpoint["teacher"])
@@ -170,3 +172,201 @@ def test_resume_rejects_changed_settings_and_a_missing_checkpoint(train, data_di
     train.main(run_args(data_dir, out, "--steps", "4", "--stop-at", "2"))
     with pytest.raises(ValueError, match="rank"):
         train.main(run_args(data_dir, out, "--steps", "4", "--rank", "8", "--resume"))
+
+
+
+def test_lora_blocks_default_to_none(train, data_dir, tmp_path):
+    assert train.parse_args(["--out", "x"]).lora_blocks == 0
+
+    out = tmp_path / "run"
+    train.main(run_args(data_dir, out, "--steps", "2", "--lora-blocks", "0"))
+
+    assert json.loads((out / "config.json").read_text())["lora_blocks"] == 0
+    checkpoint = torch.load(out / "checkpoint.pt")
+    assert set(checkpoint["student"]) == {"patch_embed.extra.weight"}
+    assert torch.count_nonzero(checkpoint["student"]["patch_embed.extra.weight"]) > 0
+
+
+def test_lora_blocks_can_be_any_number_up_to_the_blocks_of_the_model(train, data_dir, tmp_path):
+    out = tmp_path / "all"
+    train.main(run_args(data_dir, out, "--steps", "1", "--lora-blocks", "12"))  # the tiny model has 12 blocks
+    names = set(torch.load(out / "checkpoint.pt")["student"])
+    assert len(names) == 1 + 2 * 2 * 12
+    assert any(name.startswith("blocks.11.") for name in names)
+
+    with pytest.raises(ValueError, match="outside 0..11"):
+        train.main(run_args(data_dir, tmp_path / "too_many", "--steps", "1", "--lora-blocks", "13"))
+    with pytest.raises(SystemExit):
+        train.parse_args(["--out", "x", "--lora-blocks", "-1"])
+
+
+def test_resume_rejects_a_changed_number_of_lora_blocks(train, data_dir, tmp_path):
+    out = tmp_path / "run"
+    train.main(run_args(data_dir, out, "--steps", "4", "--stop-at", "2"))
+    with pytest.raises(ValueError, match="lora_blocks"):
+        train.main(run_args(data_dir, out, "--steps", "4", "--lora-blocks", "3", "--resume"))
+
+
+def test_resume_of_a_run_from_before_lora_blocks_keeps_lora_in_every_block(train, data_dir, tmp_path):
+    # A run folder as the script wrote it before --lora-blocks existed: LoRA in all blocks, no such setting saved.
+    out = tmp_path / "old"
+    out.mkdir()
+    args = train.parse_args(run_args(data_dir, out, "--steps", "4"))
+    newer = ("lora_blocks", "train_rgb", "band_dropout")
+    old_config = {k: v for k, v in vars(args).items() if k in train.RESUME_KEYS and k not in newer}
+    (out / "config.json").write_text(json.dumps(old_config))
+    torch.manual_seed(0)
+    student = build_model(load_backbone("dinov3_vits16"), n_extra=9)
+    optimiser = torch.optim.AdamW([p for p in student.parameters() if p.requires_grad], lr=1e-3)
+    train.save_checkpoint(out / "checkpoint.pt", student, student, optimiser, step=2)
+
+    train.main(run_args(data_dir, out, "--steps", "4", "--resume"))
+
+    assert [line["step"] for line in read_log(out)] == [3, 4]
+    checkpoint = torch.load(out / "checkpoint.pt")
+    assert checkpoint["step"] == 4
+    assert len(checkpoint["student"]) == 1 + 2 * 2 * 12  # still LoRA in all 12 blocks
+    assert "lora_blocks" not in json.loads((out / "config.json").read_text())  # so it resumes again the same way
+
+
+def test_train_rgb_trains_the_rgb_kernel_and_the_teacher_follows(train, data_dir, tmp_path):
+    out = tmp_path / "run"
+    train.main(run_args(data_dir, out, "--steps", "3", "--lr", "1e-3", "--train-rgb"))
+
+    assert json.loads((out / "config.json").read_text())["train_rgb"] is True
+    checkpoint = torch.load(out / "checkpoint.pt")
+    torch.manual_seed(0)
+    original = load_backbone("dinov3_vits16").patch_embed.proj  # the run started from these values (seed 0)
+    for name, start in (("patch_embed.rgb.proj.weight", original.weight), ("patch_embed.rgb.proj.bias", original.bias)):
+        student, teacher = checkpoint["student"][name], checkpoint["teacher"][name]
+        assert not torch.equal(student, start), name
+        # The teacher is a moving average: it has left the start, but less far than the student.
+        assert 0 < (teacher - start).abs().max() < (student - start).abs().max(), name
+
+    frozen = tmp_path / "frozen"
+    train.main(run_args(data_dir, frozen, "--steps", "1"))
+    assert json.loads((frozen / "config.json").read_text())["train_rgb"] is False
+    assert not any("patch_embed.rgb" in name for name in torch.load(frozen / "checkpoint.pt")["student"])
+
+
+def test_train_rgb_resume_matches_an_uninterrupted_run_and_cannot_be_switched(train, data_dir, tmp_path):
+    train.main(run_args(data_dir, tmp_path / "whole", "--steps", "4", "--train-rgb"))
+    out = tmp_path / "resumed"
+    train.main(run_args(data_dir, out, "--steps", "4", "--stop-at", "2", "--train-rgb"))
+    with pytest.raises(ValueError, match="train_rgb"):
+        train.main(run_args(data_dir, out, "--steps", "4", "--resume"))
+    train.main(run_args(data_dir, out, "--steps", "4", "--resume", "--train-rgb"))
+
+    whole, resumed = torch.load(tmp_path / "whole" / "checkpoint.pt"), torch.load(out / "checkpoint.pt")
+    for part in ("student", "teacher"):
+        assert set(resumed[part]) == set(whole[part])
+        for name, value in whole[part].items():
+            assert torch.allclose(resumed[part][name], value, atol=1e-6), (part, name)
+
+
+def test_band_dropout_changes_training_and_resumes_exactly(train, data_dir, tmp_path):
+    with pytest.raises(SystemExit):
+        train.parse_args(["--out", "x", "--band-dropout", "1.5"])
+    assert train.parse_args(["--out", "x"]).band_dropout == 0.0
+
+    train.main(run_args(data_dir, tmp_path / "plain", "--steps", "4", "--lr", "1e-3"))
+    train.main(run_args(data_dir, tmp_path / "whole", "--steps", "4", "--lr", "1e-3", "--band-dropout", "0.5"))
+    plain, whole = read_log(tmp_path / "plain"), read_log(tmp_path / "whole")
+    assert json.loads((tmp_path / "whole" / "config.json").read_text())["band_dropout"] == 0.5
+    assert whole[0]["loss"] == pytest.approx(plain[0]["loss"], abs=1e-6)  # step 1: the extra-band kernel is still zero
+    assert whole[-1]["loss"] != pytest.approx(plain[-1]["loss"], abs=1e-6)
+
+    out = tmp_path / "resumed"
+    train.main(run_args(data_dir, out, "--steps", "4", "--lr", "1e-3", "--band-dropout", "0.5", "--stop-at", "2"))
+    with pytest.raises(ValueError, match="band_dropout"):
+        train.main(run_args(data_dir, out, "--steps", "4", "--lr", "1e-3", "--band-dropout", "0.25", "--resume"))
+    train.main(run_args(data_dir, out, "--steps", "4", "--lr", "1e-3", "--band-dropout", "0.5", "--resume"))
+
+    assert [line["loss"] for line in read_log(out)] == pytest.approx([line["loss"] for line in whole], abs=1e-6)
+    a, b = torch.load(tmp_path / "whole" / "checkpoint.pt"), torch.load(out / "checkpoint.pt")
+    for part in ("student", "teacher"):
+        for name, value in a[part].items():
+            assert torch.allclose(b[part][name], value, atol=1e-6), (part, name)
+
+
+def test_holdout_check_uses_all_bands_also_with_band_dropout(train, data_dir, tmp_path):
+    out = tmp_path / "run"
+    train.main(
+        run_args(data_dir, out, "--steps", "4", "--lr", "0", "--weight-decay", "0", "--eval-every", "2", "--band-dropout", "0.5")
+    )
+
+    checks = [line["holdout"] for line in read_log(out) if "holdout" in line]
+    assert len(checks) == 2 and checks[0] == checks[1]  # no random bands dropped in the check
+
+
+def tracked_args(data_dir, out, uri, *extra):
+    return run_args(data_dir, out, "--mlflow-experiment", "exp", "--mlflow-uri", uri, *extra)
+
+
+def tracked_runs(uri):
+    from mlflow.tracking import MlflowClient
+
+    client = MlflowClient(tracking_uri=uri)
+    return client, client.search_runs([client.get_experiment_by_name("exp").experiment_id])
+
+
+def test_tracked_run_logs_settings_and_every_step_to_mlflow(train, data_dir, tmp_path):
+    out, uri = tmp_path / "run", f"sqlite:///{tmp_path / 'mlflow.db'}"
+    train.main(tracked_args(data_dir, out, uri, "--steps", "3"))
+
+    client, runs = tracked_runs(uri)
+    assert len(runs) == 1
+    run = runs[0]
+    assert run.info.run_name == "run" and run.info.status == "FINISHED"  # the name defaults to the --out folder
+    config = json.loads((out / "config.json").read_text())
+    assert run.data.params == {name: str(value) for name, value in config.items()}
+    assert run.data.params["steps"] == "3" and run.data.params["anchor_weight"] == "1.0"
+    assert run.data.tags["out"] == str(out)
+    assert [f.path for f in client.list_artifacts(run.info.run_id)] == ["config.json"]
+
+    log = read_log(out)
+    for name in ("loss", "cls", "patch", "koleo", "anchor", "lr"):
+        history = client.get_metric_history(run.info.run_id, name)
+        assert [m.step for m in history] == [1, 2, 3], name
+        assert [m.value for m in history] == pytest.approx([line[name] for line in log]), name
+
+
+def test_tracked_run_logs_holdout_checks_under_their_own_names(train, data_dir, tmp_path):
+    out, uri = tmp_path / "run", f"sqlite:///{tmp_path / 'mlflow.db'}"
+    train.main(tracked_args(data_dir, out, uri, "--steps", "4", "--eval-every", "2", "--run-name", "named"))
+
+    client, runs = tracked_runs(uri)
+    assert runs[0].info.run_name == "named"
+    checks = [line for line in read_log(out) if "holdout" in line]
+    for name in ("loss", "anchor", "extra_band_effect_student", "extra_band_effect_teacher"):
+        history = client.get_metric_history(runs[0].info.run_id, f"holdout/{name}")
+        assert [m.step for m in history] == [2, 4], name
+        assert [m.value for m in history] == pytest.approx([line["holdout"][name] for line in checks]), name
+
+
+def test_resume_continues_the_same_mlflow_run(train, data_dir, tmp_path):
+    out, uri = tmp_path / "run", f"sqlite:///{tmp_path / 'mlflow.db'}"
+    train.main(tracked_args(data_dir, out, uri, "--steps", "4", "--stop-at", "2"))
+    train.main(tracked_args(data_dir, out, uri, "--steps", "4", "--resume"))
+
+    client, runs = tracked_runs(uri)
+    assert len(runs) == 1
+    assert [m.step for m in client.get_metric_history(runs[0].info.run_id, "loss")] == [1, 2, 3, 4]
+    assert runs[0].info.status == "FINISHED"
+
+
+def test_untracked_run_does_not_import_mlflow_or_write_a_store(data_dir, tmp_path):
+    args = run_args(data_dir, tmp_path / "run", "--steps", "1")
+    code = (
+        "import runpy, sys\n"
+        f"sys.argv = {[str(SCRIPT), *args]!r}\n"
+        f"runpy.run_path({str(SCRIPT)!r}, run_name='__main__')\n"
+        "print('mlflow imported:', 'mlflow' in sys.modules)\n"
+    )
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    result = subprocess.run([sys.executable, "-c", code], cwd=cwd, capture_output=True, text=True, check=True)
+
+    assert "mlflow imported: False" in result.stdout
+    assert list(cwd.iterdir()) == []
+    assert not (tmp_path / "run" / "mlflow_run_id.txt").exists()

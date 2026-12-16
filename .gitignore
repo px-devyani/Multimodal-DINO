@@ -8,4 +8,6 @@ features/
 results/
 weights/
 data/
+mlflow.db
+mlartifacts/
 *.pth

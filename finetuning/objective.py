@@ -1,4 +1,4 @@
-"""Training objective for the adapted DINOv3 (first version: one view, all bands, no band dropout).
+"""Training objective for the adapted DINOv3 (one view; optional band dropout for the student).
 
     loss = cls_weight * L_cls + patch_weight * L_patch + koleo_weight * L_koleo + anchor_weight * L_anchor
 
@@ -8,6 +8,7 @@ L_koleo   DINOv3's KoLeo regulariser on the student's CLS tokens (spreads the ba
 L_anchor  cosine distance between the student on RGB only and plain frozen DINOv3 (CLS + all patches)
 
 The teacher is a copy of the student whose adapter tensors follow the student's by a moving average.
+With band dropout the student sees some extra bands zeroed, while the teacher always sees all bands.
 """
 
 import sys
@@ -50,6 +51,21 @@ def sample_patch_masks(
     return torch.stack(masks)[torch.randperm(batch)].flatten(1)
 
 
+def drop_extra_bands(x: Tensor, probability: float) -> Tensor:
+    """x of shape (B, 3 + n_extra, H, W) with each extra band of each image set to zero with the given
+    probability. RGB (channels 0-2) is never dropped. Zero is a band's mean, as the bands are z-scored.
+
+    Returns x itself when the probability is 0, otherwise a changed copy.
+    """
+    if probability == 0:
+        return x
+    # Drawn on the CPU, so that a seed gives the same bands on every device.
+    keep = torch.rand(x.shape[0], x.shape[1] - 3) >= probability
+    x = x.clone()
+    x[:, 3:] *= keep.to(x.device, x.dtype)[:, :, None, None]
+    return x
+
+
 def cls_distance(student_cls: Tensor, teacher_cls: Tensor) -> Tensor:
     """Mean cosine distance between (B, D) CLS tokens; 0 when they point the same way."""
     return (1 - F.cosine_similarity(student_cls, teacher_cls, dim=-1)).mean()
@@ -90,11 +106,13 @@ def compute_loss(
     patch_weight: float = 1.0,
     koleo_weight: float = 0.1,
     anchor_weight: float = 1.0,
+    band_dropout: float = 0.0,
 ) -> dict[str, Tensor]:
     """The loss for one batch x of shape (B, 3 + n_extra, H, W), and its four parts.
 
     student, teacher: adapted models (finetuning.model.build_model); reference: the plain backbone.
     masks: bool (B, n_patches) from sample_patch_masks, or None for no masking.
+    band_dropout: probability that an extra band is zeroed in the student's input (drop_extra_bands).
     """
     with torch.no_grad():
         teacher_out = teacher.forward_features(x)
@@ -102,7 +120,7 @@ def compute_loss(
 
     if masks is not None:
         masks = masks.to(x.device)
-    student_out = student.forward_features(x, masks=masks)
+    student_out = student.forward_features(drop_extra_bands(x, band_dropout), masks=masks)
 
     cls = cls_distance(student_out["x_norm_clstoken"], teacher_out["x_norm_clstoken"])
     if masks is None:
@@ -113,7 +131,10 @@ def compute_loss(
 
     rgb_only = x.clone()
     rgb_only[:, 3:] = 0  # zero extra bands add nothing to the patch tokens
-    anchor = anchor_distance(student.forward_features(rgb_only), reference_out)
+    # With weight 0 the anchor is still measured, to show how far the student has drifted, but
+    # without a gradient.
+    with torch.set_grad_enabled(anchor_weight != 0):
+        anchor = anchor_distance(student.forward_features(rgb_only), reference_out)
 
     loss = cls_weight * cls + patch_weight * patch + koleo_weight * koleo + anchor_weight * anchor
     return {"loss": loss, "cls": cls, "patch": patch, "koleo": koleo, "anchor": anchor}

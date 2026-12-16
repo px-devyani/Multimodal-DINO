@@ -112,3 +112,135 @@ def test_extract_features_main_end_to_end_on_fake_task(tmp_path, monkeypatch):
         feats = load_features(tmp_path / "m-fake" / "dinov3_vits16-random" / f"{split}.npz")
         assert feats["cls"].shape == (n, 384)
         np.testing.assert_array_equal(feats["labels"], np.arange(n) % 2)
+
+
+# ---- finetuned models (--adapter) and the fixed-scale RGB baseline (--fixed-rgb) ----
+
+
+def load_extract_script():
+    import importlib.util
+
+    path = ROOT / "benchmarking" / "scripts" / "extract_features.py"
+    spec = importlib.util.spec_from_file_location("extract_features", path)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    return script
+
+
+def make_run(tmp_path, lora_blocks=2):
+    """A finished training run of the tiny model, written the way train.py writes it, and the two models in it."""
+    import copy
+
+    from finetuning.model import build_model, trainable_state_dict
+    from misc.backbone import load_backbone
+
+    torch.manual_seed(0)
+    student = build_model(load_backbone("dinov3_vits16"), n_extra=9, lora_blocks=range(lora_blocks))
+    teacher = copy.deepcopy(student)
+    with torch.no_grad():  # stand-in for training: different values in the student and in the teacher
+        for model in (student, teacher):
+            for p in model.parameters():
+                if p.requires_grad:
+                    p.normal_(std=0.05)
+
+    run = tmp_path / "run_a"
+    run.mkdir()
+    band_stats = {"sentinel2_l2a": {"mean": [2000.0] * 13, "std": [1000.0] * 13}}
+    (tmp_path / "data_fake_band_stats.json").write_text(json.dumps(band_stats))
+    config = {"model": "dinov3_vits16", "weights": None, "seed": 0, "rank": 16, "alpha": 16.0,
+              "lora_blocks": lora_blocks, "train_rgb": False, "data": str(tmp_path)}
+    (run / "config.json").write_text(json.dumps(config))
+    checkpoint = {"student": trainable_state_dict(student), "teacher": trainable_state_dict(teacher), "step": 7}
+    torch.save(checkpoint, run / "checkpoint.pt")
+    return run, student, teacher
+
+
+def test_load_adapted_rebuilds_the_saved_teacher_or_student(tmp_path):
+    script = load_extract_script()
+    run, student, teacher = make_run(tmp_path)
+    x = torch.randn(2, 12, 32, 32)
+
+    for which, saved in (("teacher", teacher), ("student", student)):
+        model, config, step = script.load_adapted(run, which)
+        assert step == 7 and config["lora_blocks"] == 2
+        assert not any(p.requires_grad for p in model.parameters())
+        with torch.no_grad():
+            want, got = saved.forward_features(x), model.forward_features(x)
+        assert torch.equal(got["x_norm_clstoken"], want["x_norm_clstoken"]), which
+        assert torch.equal(got["x_norm_patchtokens"], want["x_norm_patchtokens"]), which
+
+
+def test_load_adapted_rejects_settings_that_do_not_match_the_checkpoint(tmp_path):
+    import pytest
+
+    script = load_extract_script()
+    run, _, _ = make_run(tmp_path)
+    config = json.loads((run / "config.json").read_text())
+    (run / "config.json").write_text(json.dumps({**config, "lora_blocks": 1}))
+
+    with pytest.raises(ValueError, match="unexpected"):
+        script.load_adapted(run)
+
+
+def fake_eurosat_task(sizes):
+    from benchmarking.tests.test_data import FakeGeobenchDataset, make_s2_sample
+
+    class FakeTask:
+        dataset_name = "m-eurosat"
+
+        def get_dataset(self, split):
+            return FakeGeobenchDataset(
+                [make_s2_sample(label=i % 2, values=[500 * (i + k) for k in range(13)]) for i in range(sizes[split])]
+            )
+
+    return FakeTask()
+
+
+def test_adapter_features_use_all_bands_and_are_named_after_run_model_and_step(tmp_path, monkeypatch):
+    script = load_extract_script()
+    run, _, teacher = make_run(tmp_path)
+    sizes = {"train": 4, "valid": 2, "test": 3}
+    monkeypatch.setattr(script, "find_task", lambda *a: fake_eurosat_task(sizes))
+    out = tmp_path / "features"
+    common = ["--task", "m-eurosat", "--device", "cpu", "--size", "32", "--batch-size", "2", "--out", str(out)]
+
+    script.main([*common, "--adapter", str(run)])
+    script.main([*common, "--adapter", str(run), "--which", "student"])
+
+    for split, n in sizes.items():
+        feats = load_features(out / "m-eurosat" / "run_a-teacher-step7" / f"{split}.npz")
+        assert feats["cls"].shape == (n, 384)
+        np.testing.assert_array_equal(feats["labels"], np.arange(n) % 2)
+    assert not (out / "m-eurosat" / "stats.json").exists()  # no percentile scaling on this path
+
+    # The features are the teacher's on the 12-band image, and they differ from the student's.
+    from benchmarking.data_s2 import GeoBenchS2
+    from finetuning.data import extra_band_stats
+
+    dataset = GeoBenchS2(fake_eurosat_task(sizes).get_dataset("test"), "m-eurosat", *extra_band_stats(tmp_path), size=32)
+    with torch.no_grad():
+        want = teacher.forward_features(torch.stack([dataset[i][0] for i in range(3)]))["x_norm_clstoken"]
+    teacher_feats = load_features(out / "m-eurosat" / "run_a-teacher-step7" / "test.npz")
+    student_feats = load_features(out / "m-eurosat" / "run_a-student-step7" / "test.npz")
+    np.testing.assert_allclose(teacher_feats["cls"], want.numpy(), atol=1e-5)
+    assert not np.allclose(teacher_feats["cls"], student_feats["cls"], atol=1e-5)
+
+
+def test_fixed_rgb_runs_the_plain_backbone_on_the_finetuning_rgb(tmp_path, monkeypatch):
+    import pytest
+
+    script = load_extract_script()
+    run, _, _ = make_run(tmp_path)  # only for the band statistics file in tmp_path
+    sizes = {"train": 4, "valid": 2, "test": 3}
+    monkeypatch.setattr(script, "find_task", lambda *a: fake_eurosat_task(sizes))
+    out = tmp_path / "features"
+
+    script.main(["--task", "m-eurosat", "--model", "dinov3_vits16", "--device", "cpu", "--size", "32",
+                 "--batch-size", "2", "--out", str(out), "--fixed-rgb", "--mmearth", str(tmp_path)])
+
+    feats = load_features(out / "m-eurosat" / "dinov3_vits16-random-fixedrgb" / "test.npz")
+    assert feats["cls"].shape == (3, 384)
+    with pytest.raises(SystemExit):
+        script.parse_args(["--task", "m-eurosat", "--adapter", str(run), "--fixed-rgb"])
+    with pytest.raises(SystemExit):
+        script.parse_args(["--task", "m-eurosat", "--adapter", str(run), "--weights", "w.pth"])

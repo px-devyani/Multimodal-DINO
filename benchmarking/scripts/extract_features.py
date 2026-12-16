@@ -7,10 +7,19 @@ Output layout:
 Example:
     python benchmarking/scripts/extract_features.py --task m-eurosat \
         --weights weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth --device mps
+
+A finetuned model (folder written by finetuning/scripts/train.py) is given with --adapter. It gets all
+Sentinel-2 bands, preprocessed as in finetuning (benchmarking/data_s2.py); features go to
+<out>/<task>/<run>-<teacher|student>-step<N>/. --fixed-rgb gives the plain backbone the RGB channels of
+that same preprocessing, as the baseline to compare a finetuned model with:
+    python benchmarking/scripts/extract_features.py --task m-eurosat --adapter weights/finetuned/<run>
+    python benchmarking/scripts/extract_features.py --task m-eurosat --fixed-rgb \
+        --weights weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
 """
 
 import argparse
 import functools
+import json
 import sys
 from pathlib import Path
 
@@ -21,7 +30,10 @@ import torch  # noqa: E402
 
 from misc.backbone import load_backbone  # noqa: E402
 from benchmarking.data import GeoBenchRGB, sample_to_rgb  # noqa: E402
+from benchmarking.data_s2 import GeoBenchS2, RGBOnly  # noqa: E402
 from benchmarking.features import cached_extract, load_or_compute_stats  # noqa: E402
+from finetuning.data import EXTRA_BANDS, extra_band_stats  # noqa: E402
+from finetuning.model import build_model, load_trainable_state_dict  # noqa: E402
 
 SPLITS = ("train", "valid", "test")
 
@@ -37,7 +49,15 @@ def parse_args(argv=None):
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--size", type=int, default=224, help="input resolution (multiple of 16)")
     p.add_argument("--out", type=Path, default=ROOT / "features")
-    return p.parse_args(argv)
+    p.add_argument("--adapter", type=Path, default=None, help="finetuned run folder (config.json, checkpoint.pt)")
+    p.add_argument("--which", default="teacher", choices=("teacher", "student"), help="with --adapter")
+    p.add_argument("--fixed-rgb", action="store_true", help="plain backbone on the RGB of the finetuning preprocessing")
+    p.add_argument("--mmearth", default=str(ROOT / "data" / "mmearth" / "data_100k_v001"),
+                   help="folder with MMEarth's band statistics; with --adapter the run's own data folder is used")
+    args = p.parse_args(argv)
+    if args.adapter and (args.weights or args.fixed_rgb):
+        p.error("--adapter takes the backbone from the run; do not combine it with --weights or --fixed-rgb")
+    return args
 
 
 def find_task(name, benchmark, benchmark_dir):
@@ -51,9 +71,56 @@ def find_task(name, benchmark, benchmark_dir):
     raise SystemExit(f"Task {name!r} not found in {benchmark}. Available: {found}")
 
 
+def load_adapted(run: Path, which: str = "teacher", device: str = "cpu") -> tuple[torch.nn.Module, dict, int]:
+    """Rebuild the finetuned model of a training run: (model, the run's settings, the checkpoint's step)."""
+    config = json.loads((run / "config.json").read_text())
+    weights = config["weights"]
+    if weights is not None and not Path(weights).is_absolute():
+        weights = str(ROOT / weights)  # train.py is started from the repository root
+    torch.manual_seed(config["seed"])  # only matters without weights (tests): the same random backbone as in training
+    backbone = load_backbone(config["model"], weights, device=device)
+    # A run from before --lora-blocks existed has LoRA in every block.
+    lora_blocks = range(config["lora_blocks"]) if "lora_blocks" in config else None
+    model = build_model(
+        backbone,
+        len(EXTRA_BANDS),
+        config["rank"],
+        config["alpha"],
+        lora_blocks=lora_blocks,
+        train_rgb=config.get("train_rgb", False),
+    )
+    checkpoint = torch.load(run / "checkpoint.pt", map_location="cpu")
+    load_trainable_state_dict(model, checkpoint[which])
+    return model.requires_grad_(False), config, checkpoint["step"]
+
+
+def extract_all_bands(args, task) -> None:
+    """--adapter and --fixed-rgb: the finetuning preprocessing instead of the percentile-scaled RGB."""
+    if args.adapter:
+        # The step is part of the name, so features cached before the run trained further are not reused.
+        model, config, step = load_adapted(args.adapter, args.which, args.device)
+        tag = f"{args.adapter.name}-{args.which}-step{step}"
+        mean, std = extra_band_stats(config["data"])
+        get_model = lambda: model  # noqa: E731
+    else:
+        tag = f"{args.model}-{Path(args.weights).stem if args.weights else 'random'}-fixedrgb"
+        mean, std = extra_band_stats(args.mmearth)
+        get_model = functools.cache(lambda: load_backbone(args.model, weights=args.weights, device=args.device))
+
+    for split in SPLITS:
+        dataset = GeoBenchS2(task.get_dataset(split=split), args.task, mean, std, size=args.size)
+        if args.fixed_rgb:
+            dataset = RGBOnly(dataset)
+        path = args.out / args.task / tag / f"{split}.npz"
+        feats = cached_extract(path, get_model, dataset, batch_size=args.batch_size, device=args.device)
+        print(f"[{args.task}] {split}: {feats['cls'].shape[0]} samples, dim {feats['cls'].shape[1]} -> {path}")
+
+
 def main(argv=None):
     args = parse_args(argv)
     task = find_task(args.task, args.benchmark, args.benchmark_dir)
+    if args.adapter or args.fixed_rgb:
+        return extract_all_bands(args, task)
     tag = f"{args.model}-{Path(args.weights).stem if args.weights else 'random'}"
     task_dir = args.out / args.task
 

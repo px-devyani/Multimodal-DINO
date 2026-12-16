@@ -10,6 +10,7 @@ from finetuning.objective import (
     anchor_distance,
     cls_distance,
     compute_loss,
+    drop_extra_bands,
     ema_update,
     koleo_loss,
     masked_patch_distance,
@@ -49,6 +50,53 @@ def test_patch_masks_pick_different_images_each_time():
 
 def test_patch_masks_can_be_switched_off():
     assert not sample_patch_masks(batch=8, grid=(8, 8), mask_probability=0.0).any()
+
+
+# ---- band dropout ----
+
+
+def test_band_dropout_zeroes_whole_extra_bands_and_never_rgb():
+    torch.manual_seed(0)
+    x = torch.randn(16, 3 + N_EXTRA, 8, 8)
+    dropped = drop_extra_bands(x, 0.5)
+
+    assert torch.equal(dropped[:, :3], x[:, :3])
+    is_zero = (dropped[:, 3:] == 0).flatten(2).all(dim=2)  # (16, 9): the band of that image is all zero
+    is_kept = (dropped[:, 3:] == x[:, 3:]).flatten(2).all(dim=2)
+    assert (is_zero ^ is_kept).all()  # every band is either dropped whole or kept whole
+    assert is_zero.any() and is_kept.any()
+    assert len({tuple(row.tolist()) for row in is_zero}) > 1  # images lose different bands
+
+
+def test_band_dropout_of_zero_returns_the_input_and_of_one_drops_every_extra_band():
+    x = torch.randn(4, 3 + N_EXTRA, 8, 8)
+
+    assert drop_extra_bands(x, 0.0) is x
+    dropped = drop_extra_bands(x, 1.0)
+    assert torch.count_nonzero(dropped[:, 3:]) == 0
+    assert torch.equal(dropped[:, :3], x[:, :3])
+    assert torch.count_nonzero(x[:, 3:]) > 0  # the input itself is not changed
+
+
+def test_band_dropout_drops_about_the_given_share():
+    torch.manual_seed(0)
+    x = torch.ones(2000, 3 + N_EXTRA, 1, 1)
+
+    for probability in (0.25, 0.5):
+        share = (drop_extra_bands(x, probability)[:, 3:] == 0).float().mean().item()
+        assert share == pytest.approx(probability, abs=0.02)  # 18,000 draws
+
+
+def test_band_dropout_depends_only_on_the_seed():
+    x = torch.randn(8, 3 + N_EXTRA, 4, 4)
+    torch.manual_seed(3)
+    first = drop_extra_bands(x, 0.5)
+    torch.manual_seed(3)
+    again = drop_extra_bands(x, 0.5)
+    other = drop_extra_bands(x, 0.5)
+
+    assert torch.equal(first, again)
+    assert not torch.equal(first, other)
 
 
 # ---- distances ----
@@ -199,3 +247,95 @@ def test_a_few_steps_on_a_fixed_batch_lower_the_loss(models):
         ema_update(teacher, student, momentum=0.994)
 
     assert losses[-1] < losses[0]
+
+
+# ---- band dropout and the anchor weight in compute_loss ----
+
+
+def record_inputs(model, calls):
+    """Make model.forward_features note the input of each call in `calls`."""
+    original = model.forward_features
+
+    def forward_features(x, masks=None):
+        calls.append(x.detach().clone())
+        return original(x, masks=masks)
+
+    model.forward_features = forward_features
+
+
+def open_layer_scales(*models_):
+    """The randomly initialised test backbone has layer scales of 1e-5, so its blocks add almost
+    nothing and the CLS token hardly reacts to the input. Set them to 1, as a trained model has them."""
+    with torch.no_grad():
+        for model in models_:
+            for name, p in model.named_parameters():
+                if name.endswith((".ls1.gamma", ".ls2.gamma")):
+                    p.fill_(1.0)
+
+
+def test_band_dropout_reaches_the_student_only(models):
+    student, teacher, reference = models
+    reference = copy.deepcopy(reference)  # the fixture's backbone is shared between tests
+    seen = {"student": [], "teacher": [], "reference": []}
+    for name, model in (("student", student), ("teacher", teacher), ("reference", reference)):
+        record_inputs(model, seen[name])
+    x = torch.randn(4, 3 + N_EXTRA, 64, 64)
+    rgb_only = x.clone()
+    rgb_only[:, 3:] = 0
+
+    compute_loss(student, teacher, reference, x, None, band_dropout=1.0)
+
+    assert len(seen["teacher"]) == 1 and torch.equal(seen["teacher"][0], x)  # all bands
+    assert len(seen["reference"]) == 1 and torch.equal(seen["reference"][0], x[:, :3])
+    assert len(seen["student"]) == 2  # the dropped view, then RGB only for the anchor
+    assert torch.equal(seen["student"][0], rgb_only)  # a probability of 1 drops every extra band
+    assert torch.equal(seen["student"][1], rgb_only)
+
+
+def test_without_band_dropout_the_student_sees_all_bands(models):
+    student, teacher, reference = models
+    seen = []
+    record_inputs(student, seen)
+    x = torch.randn(4, 3 + N_EXTRA, 64, 64)
+
+    compute_loss(student, teacher, reference, x, None)
+
+    assert torch.equal(seen[0], x)
+
+
+def test_band_dropout_makes_the_student_differ_from_the_teacher_once_the_bands_matter(models):
+    student, teacher, reference = models
+    open_layer_scales(student, teacher)
+    with torch.no_grad():  # as after some training: the extra bands change the features of both
+        student.patch_embed.extra.weight.normal_(std=0.02)
+        teacher.patch_embed.extra.weight.copy_(student.patch_embed.extra.weight)
+    x = torch.randn(4, 3 + N_EXTRA, 64, 64)
+
+    same_view = compute_loss(student, teacher, reference, x, None)
+    torch.manual_seed(0)
+    dropped_view = compute_loss(student, teacher, reference, x, None, band_dropout=0.5)
+
+    assert same_view["cls"].item() == pytest.approx(0.0, abs=1e-6)  # one view, no masks: nothing to learn from
+    assert dropped_view["cls"].item() > 1e-4  # the student has to predict the all-band features
+    assert dropped_view["anchor"].item() == pytest.approx(same_view["anchor"].item(), abs=1e-6)
+
+
+def test_an_anchor_weight_of_zero_still_measures_the_anchor_but_without_gradient(models):
+    student, teacher, reference = models
+    reference = copy.deepcopy(reference)  # the fixture's backbone is shared between tests
+    open_layer_scales(student, teacher, reference)
+    with torch.no_grad():  # move the student away from plain DINOv3, so that the anchor is not zero
+        for name, p in student.named_parameters():
+            if ".lora_b." in name:
+                p.normal_(std=0.02)
+    x = torch.randn(4, 3 + N_EXTRA, 64, 64)
+
+    weighted = compute_loss(student, teacher, reference, x, None, anchor_weight=1.0)
+    unweighted = compute_loss(student, teacher, reference, x, None, anchor_weight=0.0)
+
+    assert weighted["anchor"].item() > 1e-4 and weighted["anchor"].requires_grad
+    assert unweighted["anchor"].item() == pytest.approx(weighted["anchor"].item(), abs=1e-6)
+    assert not unweighted["anchor"].requires_grad
+    assert unweighted["loss"].item() == pytest.approx((weighted["loss"] - weighted["anchor"]).item(), abs=1e-5)
+    unweighted["loss"].backward()  # the rest of the loss still trains the student
+    assert any(p.grad is not None and torch.count_nonzero(p.grad) > 0 for p in student.parameters())

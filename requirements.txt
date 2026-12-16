@@ -6,6 +6,7 @@ scikit-learn
 geobench
 safetensors
 h5py  # MMEarth is one HDF5 file (finetuning/data.py)
+mlflow  # experiment tracking (finetuning/tracking.py); only needed for tracked runs
 # Runtime deps of the vendored DINOv3 code (third_party/dinov3/requirements.txt)
 omegaconf
 ftfy
