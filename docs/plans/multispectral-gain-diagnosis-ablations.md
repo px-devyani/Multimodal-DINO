@@ -244,3 +244,9 @@ would be a separate plan, and the LoRA / zero-init line-review rule applies.
   m-bigearthnet, [input-size-sweep.md](../research/input-size-sweep.md). H4 is not supported: at 128 px,
   the training scale and patch grid, the delta is −2.0 linear micro-F1 (−1.95 at 224 px) and −2.65 kNN
   micro-F1 (−1.69 at 224 px); kNN mAP goes from +2.6 to −4.0. Both models score lower at 128 px.
+- **Phase 1, learning-rate part only, 2026-12-17 (on request, no code change):** the multi-label linear
+  probe picked LR 1.0, the top of the grid, because the loss is averaged over classes. Re-run for both
+  models with `--lrs` up to 200 on m-bigearthnet (224 and 128 px) and benv2; the chosen LR is now inside
+  the grid (5 to 50). New deltas: m-bigearthnet −1.20 micro-F1, −2.40 mAP; benv2 −0.26, −0.03; at 128 px
+  −1.50, −3.03. Answers open question 4. The default grid in `probes.py` is unchanged, so the wide grid
+  must be passed by hand; making it the default for multi-label is a code change still to be approved.

@@ -171,8 +171,8 @@ does, I stop and ask.
 6. **Phase 0:** commit the pending work before the runs.
 
 ## Open questions
-- m-bigearthnet linear probe: extend the LR grid above 1.0 and/or train longer for multi-label tasks, for
-  both models? (The chosen LR sits at the top of the grid; see Phase 4 log.)
+- (Answered 2026-12-17) m-bigearthnet and benv2 linear probe: re-run with the LR grid extended to 200 for
+  both models; the chosen LR is now inside the grid. Numbers in `docs/results/s2-baseline-vs-finetuned.md`.
 - (Answered) TreeSatAI: dropped, its Sentinel-2 patch is 6 x 6 real pixels. BigEarthNet V2: run in full
   (28,000 tiles).
 
