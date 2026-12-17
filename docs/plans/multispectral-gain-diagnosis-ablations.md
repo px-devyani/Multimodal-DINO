@@ -240,3 +240,7 @@ would be a separate plan, and the LoRA / zero-init line-review rule applies.
   0.614 → 0.721 per patch; finetuned with bands zeroed equals the baseline. The baseline already reaches
   0.924 raw R² per tile, which supports H6. Deviation from this plan's file table: the band zeroing is done
   inside the new script, so `data_s2.py` and `extract_features.py` were not touched.
+- **Phase 3, experiment D3 only, 2026-12-17 (on request, no code change):** input-size sweep on
+  m-bigearthnet, [input-size-sweep.md](../research/input-size-sweep.md). H4 is not supported: at 128 px,
+  the training scale and patch grid, the delta is −2.0 linear micro-F1 (−1.95 at 224 px) and −2.65 kNN
+  micro-F1 (−1.69 at 224 px); kNN mAP goes from +2.6 to −4.0. Both models score lower at 128 px.
