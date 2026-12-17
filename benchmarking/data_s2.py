@@ -33,14 +33,28 @@ S2_LAYOUTS = {
         float(S2_REFLECTANCE_SCALE),
         {"B2": 8, "B3": 9, "B4": 10, "B5": 11, "B6": 12, "B7": 13, "B8": 14, "B8A": 15, "B11": 16, "B12": 17},
     ),
+    # L2A, so no B10: the 12 bands in order, named correctly.
+    "m-bigearthnet": (
+        1.0,
+        {"B1": 0, "B2": 1, "B3": 2, "B4": 3, "B5": 4, "B6": 5, "B7": 6, "B8": 7, "B8A": 8, "B9": 9, "B11": 10, "B12": 11},
+    ),
+    # GEO-Bench-2's BigEarthNet V2 (benchmarking/data_gb2.py): the same 12 bands in the same order.
+    "benv2": (
+        1.0,
+        {"B1": 0, "B2": 1, "B3": 2, "B4": 3, "B5": 4, "B6": 5, "B7": 6, "B8": 7, "B8A": 8, "B9": 9, "B11": 10, "B12": 11},
+    ),
 }
+
+# Tasks whose label is a 0/1 vector with one entry per class, not one class index.
+MULTILABEL_TASKS = frozenset({"m-bigearthnet", "benv2"})
 
 
 class GeoBenchS2(Dataset):
-    """Wrap a geobench dataset of one of the S2_LAYOUTS tasks.
+    """Wrap a geobench dataset (or a benchmarking.data_gb2 one) of one of the S2_LAYOUTS tasks.
 
-    Returns (tensor (3 + 9, size, size), int label). extra_mean and extra_std are MMEarth's statistics
-    of EXTRA_BANDS, in that order (finetuning.data.extra_band_stats).
+    Returns (tensor (3 + 9, size, size), label). The label is an int, or for MULTILABEL_TASKS an int64
+    tensor of 0/1 per class. extra_mean and extra_std are MMEarth's statistics of EXTRA_BANDS, in that
+    order (finetuning.data.extra_band_stats).
     """
 
     def __init__(self, geobench_dataset, task: str, extra_mean, extra_std, size: int = 224):
@@ -48,6 +62,7 @@ class GeoBenchS2(Dataset):
             raise ValueError(f"No Sentinel-2 band layout for task {task!r}; known: {sorted(S2_LAYOUTS)}")
         self.ds = geobench_dataset
         self.scale, self.index = S2_LAYOUTS[task]
+        self.multilabel = task in MULTILABEL_TASKS
         self.extra_mean = np.asarray(extra_mean, dtype=np.float32)
         self.extra_std = np.asarray(extra_std, dtype=np.float32)
         self.size = size
@@ -57,9 +72,15 @@ class GeoBenchS2(Dataset):
     def __len__(self) -> int:
         return len(self.ds)
 
-    def __getitem__(self, i: int) -> tuple[torch.Tensor, int]:
+    def __getitem__(self, i: int) -> tuple[torch.Tensor, int | torch.Tensor]:
         sample = self.ds[i]
-        if not isinstance(sample.label, (int, np.integer)):
+        if self.multilabel:
+            if not (isinstance(sample.label, np.ndarray) and sample.label.ndim == 1):
+                raise TypeError(f"Expected a 0/1 label vector, got {type(sample.label).__name__}")
+            label = torch.as_tensor(sample.label, dtype=torch.int64)
+        elif isinstance(sample.label, (int, np.integer)):
+            label = int(sample.label)
+        else:
             raise TypeError(f"Expected an integer class label, got {type(sample.label).__name__}")
 
         def raw(band: str) -> np.ndarray:
@@ -76,7 +97,7 @@ class GeoBenchS2(Dataset):
 
         x = torch.from_numpy(np.concatenate([rgb, extra])).unsqueeze(0)
         x = F.interpolate(x, size=(self.size, self.size), mode="bilinear", antialias=True, align_corners=False)
-        return x[0], int(sample.label)
+        return x[0], label
 
 
 class RGBOnly(Dataset):

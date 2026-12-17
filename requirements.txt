@@ -7,6 +7,10 @@ geobench
 safetensors
 h5py  # MMEarth is one HDF5 file (finetuning/data.py)
 mlflow  # experiment tracking (finetuning/tracking.py); only needed for tracked runs
+# GEO-Bench-2 .tortilla files (benchmarking/data_gb2.py): a Parquet index and GeoTIFFs
+pandas
+pyarrow
+rasterio
 # Runtime deps of the vendored DINOv3 code (third_party/dinov3/requirements.txt)
 omegaconf
 ftfy

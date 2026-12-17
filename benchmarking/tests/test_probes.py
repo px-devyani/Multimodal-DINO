@@ -134,3 +134,116 @@ def test_evaluate_main_writes_json_and_summary(tmp_path, splits):
     assert len(rows) == 2
     assert rows[0]["paper_vitl_sat"] == "94.1"
     assert float(rows[0]["test_acc_pct"]) == 100.0
+
+
+# --- multi-label ----------------------------------------------------------
+
+from benchmarking.probes import (  # noqa: E402
+    knn_eval_multilabel,
+    linear_probe_eval_multilabel,
+    mean_average_precision,
+    micro_f1,
+)
+
+
+def multilabel_blobs(n, n_classes=3, dim=16, seed=0, spread=0.1):
+    """Each sample has a random non-empty set of classes; its feature is the sum of their axes."""
+    rng = np.random.default_rng(seed)
+    y = rng.integers(0, 2, size=(n, n_classes))
+    y[y.sum(1) == 0, 0] = 1
+    x = y @ (np.eye(n_classes, dim) * 5) + spread * rng.normal(size=(n, dim))
+    return x.astype(np.float32), y.astype(np.float32)
+
+
+@pytest.fixture
+def multilabel_splits():
+    return {
+        "train": multilabel_blobs(120, seed=0),
+        "valid": multilabel_blobs(40, seed=1),
+        "test": multilabel_blobs(40, seed=2),
+    }
+
+
+def test_micro_f1_counts_over_all_labels_together():
+    y = np.array([[1, 0, 1], [0, 1, 0]])
+    pred = np.array([[1, 1, 0], [0, 1, 0]])
+    # tp = 2, fp = 1, fn = 1 -> 2*2 / (2*2 + 1 + 1)
+    assert micro_f1(pred, y) == pytest.approx(4 / 6)
+
+
+def test_micro_f1_is_zero_when_nothing_is_predicted():
+    assert micro_f1(np.zeros((2, 3)), np.array([[1, 0, 0], [0, 1, 0]])) == 0.0
+
+
+def test_map_is_the_mean_over_classes_of_average_precision():
+    y = np.array([[1, 1], [0, 0], [1, 1], [0, 0]])
+    scores = np.array([[0.9, 0.9], [0.8, 0.1], [0.7, 0.8], [0.1, 0.2]])
+    # class 0: positives at ranks 1 and 3 -> (1/1 + 2/3) / 2; class 1: ranks 1 and 2 -> 1
+    assert mean_average_precision(scores, y) == pytest.approx(((1 + 2 / 3) / 2 + 1) / 2)
+
+
+def test_map_leaves_out_classes_without_a_positive():
+    y = np.array([[1, 0], [0, 0]])
+    scores = np.array([[0.9, 0.3], [0.1, 0.6]])
+    assert mean_average_precision(scores, y) == pytest.approx(1.0)
+
+
+def test_multilabel_knn_separable_blobs(multilabel_splits):
+    s = multilabel_splits
+    result = knn_eval_multilabel(*s["train"], *s["valid"], *s["test"], ks=(1, 5))
+    assert result["method"] == "knn"
+    assert result["metric"] == "micro_f1"
+    assert result["test_acc"] == pytest.approx(1.0)
+    assert result["test_map"] == pytest.approx(1.0)
+    assert [r["hparam"] for r in result["sweep"]] == [1, 5]
+
+
+def test_multilabel_linear_probe_separable_blobs(multilabel_splits):
+    s = multilabel_splits
+    result = linear_probe_eval_multilabel(*s["train"], *s["valid"], *s["test"], lrs=(0.1, 1.0), iterations=300)
+    assert result["method"] == "linear"
+    assert result["metric"] == "micro_f1"
+    assert result["test_acc"] > 0.98
+    assert result["test_map"] > 0.98
+
+
+def test_multilabel_linear_probe_is_reproducible_with_seed(multilabel_splits):
+    s = multilabel_splits
+    kwargs = dict(lrs=(0.1,), iterations=50, seed=3)
+    a = linear_probe_eval_multilabel(*s["train"], *s["valid"], *s["test"], **kwargs)
+    b = linear_probe_eval_multilabel(*s["train"], *s["valid"], *s["test"], **kwargs)
+    assert a["sweep"] == b["sweep"]
+
+
+def test_evaluate_main_multilabel_writes_micro_f1_and_map_rows(tmp_path, multilabel_splits):
+    feat_dir = tmp_path / "features"
+    feat_dir.mkdir()
+    for split, (x, y) in multilabel_splits.items():
+        np.savez(feat_dir / f"{split}.npz", cls=x, patch_mean=x[:, :4], labels=y)
+
+    out_dir = tmp_path / "results"
+    load_script("evaluate").main([
+        "--task", "m-bigearthnet", "--features", str(feat_dir), "--out", str(out_dir), "--multilabel",
+        "--lrs", "0.1", "1.0", "--iterations", "300", "--ks", "1", "5",
+    ])
+
+    result = json.loads((out_dir / "m-bigearthnet" / "features.json").read_text())
+    assert {r["method"] for r in result["results"]} == {"knn", "linear"}
+    assert all(r["metric"] == "micro_f1" for r in result["results"])
+
+    rows = list(csv.DictReader((out_dir / "summary.csv").open()))
+    assert [(r["method"], r["metric"]) for r in rows] == [
+        ("knn", "micro_f1"), ("knn", "map"), ("linear", "micro_f1"), ("linear", "map")]
+    assert float(rows[0]["test_acc_pct"]) == 100.0
+
+
+def test_evaluate_single_label_rows_are_marked_as_accuracy(tmp_path, splits):
+    feat_dir = tmp_path / "features"
+    feat_dir.mkdir()
+    for split, (x, y) in splits.items():
+        np.savez(feat_dir / f"{split}.npz", cls=x, patch_mean=x[:, :4], labels=y)
+    out_dir = tmp_path / "results"
+    load_script("evaluate").main(["--task", "m-eurosat", "--features", str(feat_dir), "--out", str(out_dir),
+                                  "--lrs", "0.1", "--iterations", "50", "--ks", "1"])
+    rows = list(csv.DictReader((out_dir / "summary.csv").open()))
+    assert [r["metric"] for r in rows] == ["accuracy", "accuracy"]

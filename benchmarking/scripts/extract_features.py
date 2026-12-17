@@ -15,6 +15,8 @@ that same preprocessing, as the baseline to compare a finetuned model with:
     python benchmarking/scripts/extract_features.py --task m-eurosat --adapter weights/finetuned/<run>
     python benchmarking/scripts/extract_features.py --task m-eurosat --fixed-rgb \
         --weights weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
+
+A GEO-Bench-2 task (benv2) is read from --gb2-dir and only works with --adapter or --fixed-rgb.
 """
 
 import argparse
@@ -30,6 +32,7 @@ import torch  # noqa: E402
 
 from misc.backbone import load_backbone  # noqa: E402
 from benchmarking.data import GeoBenchRGB, sample_to_rgb  # noqa: E402
+from benchmarking.data_gb2 import GB2_TASKS, find_gb2_task  # noqa: E402
 from benchmarking.data_s2 import GeoBenchS2, RGBOnly  # noqa: E402
 from benchmarking.features import cached_extract, load_or_compute_stats  # noqa: E402
 from finetuning.data import EXTRA_BANDS, extra_band_stats  # noqa: E402
@@ -54,13 +57,19 @@ def parse_args(argv=None):
     p.add_argument("--fixed-rgb", action="store_true", help="plain backbone on the RGB of the finetuning preprocessing")
     p.add_argument("--mmearth", default=str(ROOT / "data" / "mmearth" / "data_100k_v001"),
                    help="folder with MMEarth's band statistics; with --adapter the run's own data folder is used")
+    p.add_argument("--gb2-dir", type=Path, default=Path.home() / "dataset" / "geobench2",
+                   help="folder with the GEO-Bench-2 downloads (for --task benv2)")
     args = p.parse_args(argv)
+    if args.task in GB2_TASKS and not (args.adapter or args.fixed_rgb):
+        p.error("a GEO-Bench-2 task needs --adapter or --fixed-rgb")
     if args.adapter and (args.weights or args.fixed_rgb):
         p.error("--adapter takes the backbone from the run; do not combine it with --weights or --fixed-rgb")
     return args
 
 
-def find_task(name, benchmark, benchmark_dir):
+def find_task(name, benchmark, benchmark_dir, gb2_dir=None):
+    if name in GB2_TASKS:
+        return find_gb2_task(name, gb2_dir)
     import geobench
 
     tasks = list(geobench.task_iterator(benchmark_name=benchmark, benchmark_dir=benchmark_dir))
@@ -118,7 +127,7 @@ def extract_all_bands(args, task) -> None:
 
 def main(argv=None):
     args = parse_args(argv)
-    task = find_task(args.task, args.benchmark, args.benchmark_dir)
+    task = find_task(args.task, args.benchmark, args.benchmark_dir, args.gb2_dir)
     if args.adapter or args.fixed_rgb:
         return extract_all_bands(args, task)
     tag = f"{args.model}-{Path(args.weights).stem if args.weights else 'random'}"

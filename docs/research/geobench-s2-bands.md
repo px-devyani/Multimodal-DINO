@@ -25,7 +25,7 @@ L2A statistics:
 | m-eurosat | single | 64 px | reflectance × 10,000 (int16) | L1C | all 9 present (plus B10, unused) | yes |
 | m-brick-kiln | single | 64 px | reflectance × 10,000 (float) | not stated | 7 present; **B6 and B9 missing** | yes |
 | m-so2sat | single | 32 px | reflectance 0–1 (float), so × 10,000 | L2A (So2Sat LCZ42) | 7 present; **B1 and B9 missing** | yes |
-| m-bigearthnet | **multi-label** | 120 px | reflectance × 10,000 | L2A | all 9 present | no: probes are single-label |
+| m-bigearthnet | **multi-label** | 120 px | reflectance × 10,000 | L2A | all 9 present | yes (multi-label probes, 2026-12-16) |
 | m-forestnet | single | 332 px | 8-bit Landsat 8 | – | not Sentinel-2 | no |
 | m-pv4ger | single | 320 px | 8-bit aerial RGB | – | not Sentinel-2 | no |
 
@@ -62,6 +62,13 @@ Indices 0–7 are B1–B8 as named. The medians agree with this mapping (B10 nea
 
 The index list comes from the issue; the medians agree with it (three channels in the 0–255 range, SWIR-like
 values at 8 and 9).
+
+## m-bigearthnet: stored names are right (checked 2026-12-16)
+
+12 channels, no B10, in the order B1–B8, B8A, B9, B11, B12, as named. Medians over 40 evenly spaced train
+samples: 293, 390, 620, 571, 1056, 1949, 2205, 2369, 2459, 2467, 1984, 1205. They rise through the red edge,
+B8A is close to B8, B9 is as bright as B8A (as expected for L2A; in L1C it is much darker), and the two SWIR
+bands fall off. Labels are a 0/1 vector of 43 classes, about 4 per tile. Splits: 20,000 / 1,000 / 1,000.
 
 ## What this means for the evaluation
 

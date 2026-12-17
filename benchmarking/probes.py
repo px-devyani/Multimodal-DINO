@@ -5,10 +5,15 @@ cosine LR annealing, best LR selected between 1e-5 and 1. Details the paper leav
 from DINOv3's ImageNet linear eval (third_party/dinov3/dinov3/eval/linear.py): input = CLS token
 concatenated with mean patch token, momentum 0.9, no weight decay, LR scaled by batch_size / 256,
 weights ~ N(0, 0.01), zero bias.
+
+Multi-label tasks (labels are a 0/1 matrix, one column per class) use the *_multilabel functions: the same
+kNN and linear probe, with a per-class decision. They report micro-F1 at a 0.5 threshold (the value the
+hyperparameter is chosen on, stored under val_acc / test_acc) and mAP, which needs no threshold.
 """
 
 import numpy as np
 import torch
+from sklearn.metrics import average_precision_score
 import torch.nn.functional as F
 
 # DINOv3 linear-eval default grid (eval/linear.py), extended up to 1.0 to cover the paper's range.
@@ -64,7 +69,7 @@ def knn_eval(x_train, y_train, x_val, y_val, x_test, y_test, ks=KNN_KS) -> dict:
     return _summary("knn", sweep)
 
 
-def _train_linear(x, y, n_classes, lr, iterations, batch_size, seed):
+def _train_linear(x, y, n_classes, lr, iterations, batch_size, seed, multilabel=False):
     torch.manual_seed(seed)
     head = torch.nn.Linear(x.shape[1], n_classes)
     head.weight.data.normal_(mean=0.0, std=0.01)
@@ -78,7 +83,8 @@ def _train_linear(x, y, n_classes, lr, iterations, batch_size, seed):
             order, pos = torch.randperm(len(x), generator=gen), 0
         idx = order[pos : pos + batch_size]
         pos += batch_size
-        loss = F.cross_entropy(head(x[idx]), y[idx])
+        logits = head(x[idx])
+        loss = F.binary_cross_entropy_with_logits(logits, y[idx]) if multilabel else F.cross_entropy(logits, y[idx])
         opt.zero_grad()
         loss.backward()
         opt.step()
@@ -104,3 +110,77 @@ def linear_probe_eval(
                 "test_acc": _accuracy(head(xte).argmax(1), yte),
             })
     return _summary("linear", sweep)
+
+
+# --- multi-label ------------------------------------------------------------
+
+
+def micro_f1(pred, y) -> float:
+    """F1 over all (sample, class) decisions pooled together. pred and y are 0/1 arrays of the same shape."""
+    pred, y = np.asarray(pred).astype(bool), np.asarray(y).astype(bool)
+    tp = int((pred & y).sum())
+    fp_fn = int((pred ^ y).sum())
+    return 2 * tp / (2 * tp + fp_fn) if tp else 0.0
+
+
+def mean_average_precision(scores, y) -> float:
+    """Mean over classes of the average precision. Classes without a positive in y are left out."""
+    scores, y = np.asarray(scores), np.asarray(y)
+    present = [c for c in range(y.shape[1]) if y[:, c].any()]
+    return float(np.mean([average_precision_score(y[:, c], scores[:, c]) for c in present]))
+
+
+def _multilabel_scores(scores: torch.Tensor, y: torch.Tensor, threshold: float) -> tuple[float, float]:
+    return micro_f1(scores.numpy() >= threshold, y.numpy()), mean_average_precision(scores.numpy(), y.numpy())
+
+
+def _multilabel_sweep_entry(hparam, val: tuple[float, float], test: tuple[float, float]) -> dict:
+    return {"hparam": hparam, "val_acc": val[0], "test_acc": test[0], "val_map": val[1], "test_map": test[1]}
+
+
+def _multilabel_summary(method: str, sweep: list[dict]) -> dict:
+    best = select_on_val(sweep)  # chosen on val micro-F1
+    return {**_summary(method, sweep), "metric": "micro_f1", "val_map": best["val_map"], "test_map": best["test_map"]}
+
+
+@torch.no_grad()
+def _knn_scores_multilabel(x_train, y_train, x_query, k, temperature=0.07):
+    """Per class, the share of the exp(sim / T) vote weight held by neighbours that have the class (0 to 1)."""
+    sims = F.normalize(x_query, dim=1) @ F.normalize(x_train, dim=1).T
+    top_sims, top_idx = sims.topk(min(k, len(x_train)), dim=1)
+    weights = (top_sims / temperature).softmax(dim=1)  # softmax = exp weights divided by their sum
+    return (weights.unsqueeze(2) * y_train[top_idx]).sum(dim=1)
+
+
+def knn_eval_multilabel(x_train, y_train, x_val, y_val, x_test, y_test, ks=KNN_KS) -> dict:
+    xtr, ytr, xva, yva, xte, yte = (
+        torch.as_tensor(a, dtype=torch.float32) for a in (x_train, y_train, x_val, y_val, x_test, y_test))
+    sweep = [
+        _multilabel_sweep_entry(
+            k,
+            _multilabel_scores(_knn_scores_multilabel(xtr, ytr, xva, k), yva, threshold=0.5),
+            _multilabel_scores(_knn_scores_multilabel(xtr, ytr, xte, k), yte, threshold=0.5),
+        )
+        for k in ks
+    ]
+    return _multilabel_summary("knn", sweep)
+
+
+def linear_probe_eval_multilabel(
+    x_train, y_train, x_val, y_val, x_test, y_test,
+    lrs=LINEAR_LRS, iterations=2400, batch_size=32, seed=0,
+) -> dict:
+    """The linear probe above with one sigmoid output per class, trained with binary cross-entropy."""
+    xtr, ytr, xva, yva, xte, yte = (
+        torch.as_tensor(a, dtype=torch.float32) for a in (x_train, y_train, x_val, y_val, x_test, y_test))
+    batch_size = min(batch_size, len(xtr))
+    sweep = []
+    for lr in lrs:
+        head = _train_linear(xtr, ytr, ytr.shape[1], lr, iterations, batch_size, seed, multilabel=True)
+        with torch.no_grad():
+            sweep.append(_multilabel_sweep_entry(
+                lr,
+                _multilabel_scores(head(xva).sigmoid(), yva, threshold=0.5),
+                _multilabel_scores(head(xte).sigmoid(), yte, threshold=0.5),
+            ))
+    return _multilabel_summary("linear", sweep)

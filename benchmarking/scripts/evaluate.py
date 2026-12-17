@@ -7,6 +7,9 @@ Hyperparameters are chosen on valid; test accuracy is reported for that choice.
 --seed sets the linear probe's initialisation and batch order. A seed other than 0 writes
 <features dir name>-seed<N>.json. kNN does not depend on the seed: pass --skip-knn for the extra seeds.
 
+--multilabel is for tasks whose labels are a 0/1 matrix (m-bigearthnet). summary.csv then gets two rows
+per method, micro-F1 (the value the hyperparameter is chosen on) and mAP, told apart by the metric column.
+
 Example:
     python benchmarking/scripts/evaluate.py --task m-eurosat \
         --features features/m-eurosat/dinov3_vitl16-dinov3_vitl16_pretrain_sat493m-eadcf0ff
@@ -23,9 +26,12 @@ sys.path.insert(0, str(ROOT))  # so `benchmarking` and `misc` import when run as
 
 from benchmarking.features import load_features  # noqa: E402
 from benchmarking.paper_results import PAPER_VITL_SAT  # noqa: E402
-from benchmarking.probes import KNN_KS, LINEAR_LRS, knn_eval, linear_probe_eval, probe_input  # noqa: E402
+from benchmarking.probes import (  # noqa: E402
+    KNN_KS, LINEAR_LRS, knn_eval, knn_eval_multilabel, linear_probe_eval, linear_probe_eval_multilabel, probe_input,
+)
 
-SUMMARY_FIELDS = ["task", "features", "method", "hparam", "val_acc_pct", "test_acc_pct", "paper_vitl_sat", "seed"]
+SUMMARY_FIELDS = ["task", "features", "method", "hparam", "val_acc_pct", "test_acc_pct", "paper_vitl_sat", "seed",
+                  "metric"]
 
 
 def result_name(features_name: str, seed: int) -> str:
@@ -34,13 +40,13 @@ def result_name(features_name: str, seed: int) -> str:
 
 
 def append_summary(summary: Path, rows: list[dict]) -> None:
-    """Append rows to summary.csv. A file from before the seed column is rewritten with seed 0 first."""
+    """Append rows to summary.csv. A file from before the seed and metric columns is rewritten first."""
     old_rows = []
     if summary.is_file():
         with summary.open(newline="") as f:
             reader = csv.DictReader(f)
             if reader.fieldnames != SUMMARY_FIELDS:
-                old_rows = [{**r, "seed": r.get("seed") or 0} for r in reader]
+                old_rows = [{**r, "seed": r.get("seed") or 0, "metric": r.get("metric") or "accuracy"} for r in reader]
     with summary.open("w" if old_rows else "a", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=SUMMARY_FIELDS)
         if old_rows or f.tell() == 0:
@@ -59,6 +65,7 @@ def parse_args(argv=None):
     p.add_argument("--ks", type=int, nargs="+", default=list(KNN_KS))
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--skip-knn", action="store_true", help="linear probe only (kNN is the same for every seed)")
+    p.add_argument("--multilabel", action="store_true", help="labels are a 0/1 matrix: report micro-F1 and mAP")
     return p.parse_args(argv)
 
 
@@ -70,25 +77,30 @@ def main(argv=None):
         data[split] = (probe_input(feats), feats["labels"])
     xy = [*data["train"], *data["valid"], *data["test"]]
 
-    results = [] if args.skip_knn else [knn_eval(*xy, ks=args.ks)]
-    results.append(linear_probe_eval(*xy, lrs=args.lrs, iterations=args.iterations,
-                                     batch_size=args.batch_size, seed=args.seed))
+    knn, linear = (knn_eval_multilabel, linear_probe_eval_multilabel) if args.multilabel else (knn_eval, linear_probe_eval)
+    results = [] if args.skip_knn else [knn(*xy, ks=args.ks)]
+    results.append(linear(*xy, lrs=args.lrs, iterations=args.iterations, batch_size=args.batch_size, seed=args.seed))
 
     out_json = args.out / args.task / result_name(args.features.name, args.seed)
     out_json.parent.mkdir(parents=True, exist_ok=True)
     config = {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}
     out_json.write_text(json.dumps({"config": config, "results": results}, indent=2))
 
-    summary = args.out / "summary.csv"
-    append_summary(summary, [{
-        "task": args.task, "features": args.features.name, "method": r["method"],
-        "hparam": r["hparam"], "val_acc_pct": round(100 * r["val_acc"], 2),
-        "test_acc_pct": round(100 * r["test_acc"], 2),
-        "paper_vitl_sat": PAPER_VITL_SAT.get(args.task, ""), "seed": args.seed,
-    } for r in results])
+    # One summary row per reported number: accuracy, or micro-F1 and mAP for a multi-label task.
+    rows = []
     for r in results:
-        print(f"[{args.task}] {r['method']:6s} best={r['hparam']}  val={100 * r['val_acc']:.2f}  "
-              f"test={100 * r['test_acc']:.2f}  (paper ViT-L SAT: {PAPER_VITL_SAT.get(args.task, 'n/a')})")
+        numbers = [("micro_f1", r["val_acc"], r["test_acc"]), ("map", r["val_map"], r["test_map"])] \
+            if args.multilabel else [("accuracy", r["val_acc"], r["test_acc"])]
+        for metric, val, test in numbers:
+            rows.append({
+                "task": args.task, "features": args.features.name, "method": r["method"], "hparam": r["hparam"],
+                "val_acc_pct": round(100 * val, 2), "test_acc_pct": round(100 * test, 2),
+                "paper_vitl_sat": PAPER_VITL_SAT.get(args.task, ""), "seed": args.seed, "metric": metric,
+            })
+            print(f"[{args.task}] {r['method']:6s} {metric:8s} best={r['hparam']}  val={100 * val:.2f}  "
+                  f"test={100 * test:.2f}  (paper ViT-L SAT: {PAPER_VITL_SAT.get(args.task, 'n/a')})")
+    summary = args.out / "summary.csv"
+    append_summary(summary, rows)
     print(f"-> {out_json}\n-> {summary}")
 
 

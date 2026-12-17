@@ -130,7 +130,9 @@ def real_band_means(task_name, n=30):
 
 
 @pytest.mark.filterwarnings("ignore")
-@pytest.mark.parametrize("task_name", sorted(S2_LAYOUTS))
+# m-bigearthnet and benv2 are L2A, where B9 is as bright as B8A: they have their own real-data tests
+# (below, and in test_data_gb2.py).
+@pytest.mark.parametrize("task_name", sorted(set(S2_LAYOUTS) - {"m-bigearthnet", "benv2"}))
 def test_real_bands_look_like_the_bands_they_are_named(task_name):
     mean = real_band_means(task_name)
     present = {band for band in EXTRA_BANDS if band in S2_LAYOUTS[task_name][1]}
@@ -144,3 +146,47 @@ def test_real_bands_look_like_the_bands_they_are_named(task_name):
     assert 0.8 < mean["B8A"] / mean["B8"] < 1.25
     if "B9" in present:  # m-eurosat is L1C, where water vapour makes B9 much darker than B8A
         assert mean["B9"] < 0.6 * mean["B8A"]
+
+
+# ---- m-bigearthnet: 12 bands in order, multi-label ----
+
+
+def test_bigearthnet_stores_the_12_bands_in_order():
+    stored = [1000 + 100 * k for k in range(12)]  # B1 ... B8, B8A, B9, B11, B12
+    x, _ = item("m-bigearthnet", stored, label=np.array([0, 1, 1]))
+
+    np.testing.assert_allclose(x[:3, 0, 0], expected_rgb([1300, 1200, 1100]), rtol=1e-5)
+    # B1 B5 B6 B7 at 0 4 5 6; B8A at 8; B8 at 7; B9 at 9; B11 and B12 at 10 and 11.
+    assert x[3:, 0, 0].tolist() == [1000, 1400, 1500, 1600, 1800, 1700, 1900, 2000, 2100]
+
+
+def test_bigearthnet_labels_are_returned_as_a_0_1_vector():
+    _, label = item("m-bigearthnet", list(range(12)), label=np.array([0, 1, 1, 0]))
+
+    assert isinstance(label, torch.Tensor) and label.dtype == torch.int64
+    assert label.tolist() == [0, 1, 1, 0]
+
+
+def test_bigearthnet_rejects_a_single_class_label():
+    with pytest.raises(TypeError, match="0/1 label vector"):
+        item("m-bigearthnet", list(range(12)), label=3)
+
+
+def test_multi_hot_labels_batch_to_one_row_per_sample_and_pass_through_rgb_only():
+    samples = [make_sample(list(range(12)), label=np.array(v)) for v in ([1, 0, 0], [0, 1, 1])]
+    dataset = RGBOnly(GeoBenchS2(FakeGeobenchDataset(samples), "m-bigearthnet", *NO_SCALING, size=8))
+
+    x, y = next(iter(torch.utils.data.DataLoader(dataset, batch_size=2)))
+    assert x.shape == (2, 3, 8, 8)
+    assert y.tolist() == [[1, 0, 0], [0, 1, 1]]
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_real_bigearthnet_bands_and_labels():
+    mean = real_band_means("m-bigearthnet")
+
+    for band in EXTRA_BANDS:  # all nine are stored
+        assert 300 < mean[band] < 6000, (band, mean[band])  # reflectance x 10,000
+    assert 0.8 < mean["B8A"] / mean["B8"] < 1.25
+    assert 0.8 < mean["B9"] / mean["B8A"] < 1.25  # L2A: B9 is as bright as B8A (in L1C it is much darker)
+    assert mean["B1"] < mean["B5"] < mean["B6"] < mean["B7"]  # vegetation: reflectance rises through the red edge

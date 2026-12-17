@@ -122,3 +122,51 @@ def test_each_seed_gets_its_own_json_and_seed_0_keeps_the_old_name():
 def test_skip_knn_is_off_by_default():
     assert evaluate.parse_args(["--task", "t", "--features", "f"]).skip_knn is False
     assert evaluate.parse_args(["--task", "t", "--features", "f", "--skip-knn"]).skip_knn is True
+
+
+# --- metric column (multi-label tasks) ------------------------------------
+
+SEED_FIELDS = OLD_FIELDS + ["seed"]
+
+
+def test_summary_written_before_the_metric_column_is_read_as_accuracy(tmp_path):
+    summary = tmp_path / "summary.csv"
+    with summary.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=SEED_FIELDS)
+        writer.writeheader()
+        writer.writerow(row("m-eurosat", BASE, "knn", 87.4))
+    (loaded,) = compare_results.load_summary(summary)
+    assert loaded["metric"] == "accuracy"
+
+
+def test_append_summary_adds_the_metric_column_to_a_file_that_has_seeds(tmp_path):
+    summary = tmp_path / "summary.csv"
+    with summary.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=SEED_FIELDS)
+        writer.writeheader()
+        writer.writerow(row("m-eurosat", BASE, "linear", 95.3, seed=2))
+
+    evaluate.append_summary(summary, [{**row("m-bigearthnet", BASE, "knn", 60.0), "metric": "micro_f1"}])
+
+    with summary.open(newline="") as f:
+        old, new = list(csv.DictReader(f))
+    assert (old["seed"], old["metric"]) == ("2", "accuracy")
+    assert (new["task"], new["metric"]) == ("m-bigearthnet", "micro_f1")
+
+
+def test_each_metric_of_a_task_gets_its_own_line():
+    rows = []
+    for tag, f1, ap in ((BASE, 60.0, 70.0), (TUNED, 62.0, 75.0)):
+        rows.append({**row("m-bigearthnet", tag, "knn", f1), "metric": "micro_f1"})
+        rows.append({**row("m-bigearthnet", tag, "knn", ap), "metric": "map"})
+    table = compare_results.compare(rows, baseline=BASE, finetuned=TUNED)
+    assert [(r["method"], r["metric"], r["delta"]) for r in table] == [
+        ("knn", "micro_f1", pytest.approx(2.0)), ("knn", "map", pytest.approx(5.0))]
+
+
+def test_markdown_gets_a_metric_column_only_when_a_task_is_not_scored_by_accuracy():
+    rows = [row("m-eurosat", BASE, "knn", 87.4), {**row("m-bigearthnet", BASE, "knn", 60.0), "metric": "micro_f1"}]
+    text = compare_results.to_markdown(compare_results.compare(rows, baseline=BASE, finetuned=TUNED))
+    assert "| Task | Method | Metric | Baseline | Finetuned | Delta (points) |" in text
+    assert "| m-eurosat | knn | accuracy | 87.40 | – | – |" in text
+    assert "| m-bigearthnet | knn | micro_f1 | 60.00 | – | – |" in text
