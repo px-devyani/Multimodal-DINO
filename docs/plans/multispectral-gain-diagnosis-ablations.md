@@ -248,5 +248,10 @@ would be a separate plan, and the LoRA / zero-init line-review rule applies.
   probe picked LR 1.0, the top of the grid, because the loss is averaged over classes. Re-run for both
   models with `--lrs` up to 200 on m-bigearthnet (224 and 128 px) and benv2; the chosen LR is now inside
   the grid (5 to 50). New deltas: m-bigearthnet −1.20 micro-F1, −2.40 mAP; benv2 −0.26, −0.03; at 128 px
-  −1.50, −3.03. Answers open question 4. The default grid in `probes.py` is unchanged, so the wide grid
-  must be passed by hand; making it the default for multi-label is a code change still to be approved.
+  −1.50, −3.03. Answers open question 4.
+- **Phase 1, loss fix, 2026-12-17 (approved in chat):** `benchmarking/probes.py: multilabel_loss` sums the
+  binary cross-entropy over classes instead of averaging, so the default grid fits multi-label tasks; 2 new
+  tests in `test_probes.py`, written first. `.venv/bin/pytest -q` → 214 passed, 1 skipped. Re-run on the
+  default grid: m-bigearthnet −1.26 micro-F1, −2.48 mAP; benv2 −0.19, −0.15; at 128 px −1.54, −3.08, all
+  within 0.15 points of the wide-grid numbers. Chosen LR 0.2 to 1.0; it is 1.0 in 6 of 18 runs (5 of them
+  at 128 px), where the curve is flat. The results notes now hold the default-grid numbers.

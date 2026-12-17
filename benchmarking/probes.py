@@ -69,6 +69,15 @@ def knn_eval(x_train, y_train, x_val, y_val, x_test, y_test, ks=KNN_KS) -> dict:
     return _summary("knn", sweep)
 
 
+def multilabel_loss(logits: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
+    """Binary cross-entropy summed over classes and averaged over tiles.
+
+    Not averaged over classes: that divides every gradient by the number of classes, so the learning
+    rate a task needs would grow with its class count and leave LINEAR_LRS (m-bigearthnet, 43 classes).
+    """
+    return F.binary_cross_entropy_with_logits(logits, y, reduction="sum") / len(logits)
+
+
 def _train_linear(x, y, n_classes, lr, iterations, batch_size, seed, multilabel=False):
     torch.manual_seed(seed)
     head = torch.nn.Linear(x.shape[1], n_classes)
@@ -84,7 +93,7 @@ def _train_linear(x, y, n_classes, lr, iterations, batch_size, seed, multilabel=
         idx = order[pos : pos + batch_size]
         pos += batch_size
         logits = head(x[idx])
-        loss = F.binary_cross_entropy_with_logits(logits, y[idx]) if multilabel else F.cross_entropy(logits, y[idx])
+        loss = multilabel_loss(logits, y[idx]) if multilabel else F.cross_entropy(logits, y[idx])
         opt.zero_grad()
         loss.backward()
         opt.step()

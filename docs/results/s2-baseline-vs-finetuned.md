@@ -14,13 +14,13 @@ than the original weights. Of 14 numbers, 4 are higher (all of them kNN) and 10 
   points on m-eurosat and m-brick-kiln, which is within the noise of a 1,000-sample test set, and drops by 4.3
   points on m-so2sat.
 - **m-bigearthnet (multi-label):** the finetuned weights are lower on three of the four numbers: linear probe
-  micro-F1 −1.2 and mAP −2.4, kNN micro-F1 −1.7. Only kNN mAP is higher, +2.6. This is the task closest to
+  micro-F1 −1.3 and mAP −2.5, kNN micro-F1 −1.7. Only kNN mAP is higher, +2.6. This is the task closest to
   the training data (L2A, all 12 bands present), so missing bands do not explain it.
-- **BigEarthNet V2 (multi-label, GEO-Bench-2):** no real difference: linear probe micro-F1 −0.3 and mAP
-  −0.0; kNN within half a point either way.
-- **The multi-label linear-probe rows were re-run on 2026-12-17 with a wider learning-rate grid** (see "How
+- **BigEarthNet V2 (multi-label, GEO-Bench-2):** no real difference: linear probe micro-F1 −0.2 and mAP
+  −0.2; kNN within half a point either way.
+- **The multi-label linear-probe rows were re-run on 2026-12-17 after a fix to the probe's loss** (see "How
   to read the numbers"). Both models gained, the baseline 6 to 8 points on m-bigearthnet, and the gaps
-  shrank: m-bigearthnet from −2.0 / −3.2 to −1.2 / −2.4, benv2 from −1.0 / −1.1 to −0.3 / −0.0.
+  shrank: m-bigearthnet from −2.0 / −3.2 to −1.3 / −2.5, benv2 from −1.0 / −1.1 to −0.2 / −0.2.
 
 ## Models
 
@@ -46,12 +46,12 @@ are chosen on) and by mAP over its 43 classes; `benv2` (BigEarthNet V2) the same
 | m-so2sat | linear | accuracy | 55.10 ± 0.81 (3 seeds) | 54.73 ± 0.41 (3 seeds) | -0.37 |
 | m-bigearthnet | knn | micro_f1 | 64.32 | 62.63 | -1.69 |
 | m-bigearthnet | knn | map | 63.48 | 66.11 | +2.63 |
-| m-bigearthnet | linear | micro_f1 | 64.56 ± 0.26 (3 seeds) | 63.36 ± 0.09 (3 seeds) | -1.20 |
-| m-bigearthnet | linear | map | 68.72 ± 0.32 (3 seeds) | 66.31 ± 0.07 (3 seeds) | -2.40 |
+| m-bigearthnet | linear | micro_f1 | 64.65 ± 0.18 (3 seeds) | 63.39 ± 0.22 (3 seeds) | -1.26 |
+| m-bigearthnet | linear | map | 68.85 ± 0.22 (3 seeds) | 66.37 ± 0.10 (3 seeds) | -2.48 |
 | benv2 | knn | micro_f1 | 71.31 | 70.85 | -0.46 |
 | benv2 | knn | map | 63.66 | 63.95 | +0.29 |
-| benv2 | linear | micro_f1 | 73.29 ± 0.15 (3 seeds) | 73.02 ± 0.09 (3 seeds) | -0.26 |
-| benv2 | linear | map | 66.28 ± 0.05 (3 seeds) | 66.25 ± 0.31 (3 seeds) | -0.03 |
+| benv2 | linear | micro_f1 | 73.16 ± 0.06 (3 seeds) | 72.97 ± 0.05 (3 seeds) | -0.19 |
+| benv2 | linear | map | 66.31 ± 0.03 (3 seeds) | 66.16 ± 0.20 (3 seeds) | -0.15 |
 
 - m-so2sat is also GEO-Bench-2's So2Sat: GEO-Bench-2 reuses the dataset without modification, so this row
   stands for both benchmarks. It was run from the GEO-Bench copy, not from the GEO-Bench-2 download.
@@ -66,12 +66,14 @@ kNN drop there is unlikely to be a test-set accident.
 
 ## How to read the numbers
 
-- **The multi-label linear probe uses a wider learning-rate grid than the single-label one.** The
-  multi-label loss is averaged over classes as well as over tiles, so its gradient is smaller by about the
-  number of classes (43 and 19) and the best learning rate is that much higher. With the default grid, which
-  ends at 1.0, every multi-label run picked 1.0 and was under-trained; those were the numbers first reported
-  here. The grid now goes up to 200 (`--lrs`, see Reproduce) and the chosen value is inside it in all runs:
-  20 or 50 on m-bigearthnet, 5 or 10 on benv2. Iterations are unchanged at 2400; doubling or quadrupling
+- **The multi-label linear probe's loss was rescaled on 2026-12-17.** It used to be averaged over classes
+  as well as over tiles, which made its gradient smaller by the number of classes (43 and 19) and pushed
+  the best learning rate far above the grid: every multi-label run picked 1.0, the top, and was
+  under-trained. Those were the numbers first reported here. The loss is now summed over classes
+  (`benchmarking/probes.py: multilabel_loss`) and the default grid is used unchanged. The chosen learning
+  rate is 0.5 on m-bigearthnet (1.0 in one of six runs) and 0.2 or 0.5 on benv2. A check with a grid up to
+  200 under the old loss gave the same scores within 0.15 points, and scores fall beyond the chosen value,
+  so the probe is no longer limited by the grid. Iterations are unchanged at 2400; doubling or quadrupling
   them moved the m-bigearthnet baseline by 0.3 points or less (one seed).
 - **The single-label linear probes did not have this problem.** Their chosen learning rate is 0.1 to 0.5 in
   17 of 18 runs; one m-brick-kiln run picked 1.0 while the other two seeds of the same model picked 0.1
@@ -118,8 +120,7 @@ python benchmarking/scripts/compare_results.py \
     --tasks m-eurosat m-brick-kiln m-so2sat m-bigearthnet benv2
 ```
 
-For m-bigearthnet and benv2, add `--multilabel` and the wider learning-rate grid to the three `evaluate.py`
-calls: `--lrs 1e-5 2e-5 5e-5 1e-4 2e-4 5e-4 1e-3 2e-3 5e-3 1e-2 2e-2 5e-2 0.1 0.2 0.5 1 2 5 10 20 50 100 200`. benv2 is read from
+For m-bigearthnet and benv2, add `--multilabel` to the three `evaluate.py` calls. benv2 is read from
 `~/dataset/geobench2/benv2/geobench_benv2.tortilla` (9.10 GB, from `aialliance/benv2` on Hugging Face; change
 the folder with `--gb2-dir`) and takes no `--benchmark-dir`.
 

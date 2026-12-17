@@ -247,3 +247,29 @@ def test_evaluate_single_label_rows_are_marked_as_accuracy(tmp_path, splits):
                                   "--lrs", "0.1", "--iterations", "50", "--ks", "1"])
     rows = list(csv.DictReader((out_dir / "summary.csv").open()))
     assert [r["metric"] for r in rows] == ["accuracy", "accuracy"]
+
+
+# --- multi-label loss scale ----------------------------------------------------
+
+import torch  # noqa: E402
+import torch.nn.functional as F  # noqa: E402
+
+from benchmarking.probes import multilabel_loss  # noqa: E402
+
+
+def test_multilabel_loss_is_summed_over_classes_and_averaged_over_tiles():
+    torch.manual_seed(0)
+    logits, y = torch.randn(6, 5), (torch.rand(6, 5) > 0.5).float()
+    per_element = F.binary_cross_entropy_with_logits(logits, y, reduction="none")
+    assert multilabel_loss(logits, y).item() == pytest.approx(per_element.sum(dim=1).mean().item())
+
+
+def test_multilabel_loss_gradient_of_a_class_does_not_depend_on_the_number_of_classes():
+    # Averaging over classes would shrink every gradient by the number of classes, and with it the
+    # learning rate the probe needs (43 classes: the best rate was far above the grid).
+    torch.manual_seed(0)
+    logits, y = torch.randn(6, 5, requires_grad=True), (torch.rand(6, 5) > 0.5).float()
+    (few,) = torch.autograd.grad(multilabel_loss(logits, y), logits)
+    wide_logits, wide_y = torch.cat([logits, logits], dim=1), torch.cat([y, y], dim=1)
+    (many,) = torch.autograd.grad(multilabel_loss(wide_logits, wide_y), logits)
+    assert torch.allclose(many, 2 * few)  # each copy adds the same gradient; nothing is divided away
