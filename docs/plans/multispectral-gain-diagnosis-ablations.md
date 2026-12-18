@@ -261,3 +261,10 @@ would be a separate plan, and the LoRA / zero-init line-review rule applies.
   and m-eurosat (+0.6 linear, +7.6 kNN); satellite is ahead on m-brick-kiln, m-bigearthnet and benv2 (1.2 to
   1.7 points linear). The 0.6 m pretraining gives at most a small advantage at 10 m; the test does not
   separate resolution from the other differences in the pretraining data.
+- **Phase 5, run A9 only, 2026-12-18 (on request, no code change):** anchor weight 0, otherwise as A0,
+  [ablation-results.md](../results/ablation-results.md). Trained by hand with `train.py` (the Phase 4 runner
+  is not built), 50 minutes on MPS, tracked in MLflow experiment `ablations`. A9 is above A0 on all eight
+  numbers of m-eurosat, m-so2sat and m-bigearthnet: m-so2sat +5.7 kNN and +2.9 linear, m-bigearthnet +0.6 to
+  +1.4, m-eurosat unchanged. Against the original weights A9 is +2.5 linear on m-so2sat and still −0.7
+  micro-F1 / −1.7 mAP linear on m-bigearthnet. The hold-out anchor distance ends at 0.247 (A0: 0.004). One
+  training seed, no paired intervals.
