@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT))  # so `benchmarking` and `misc` import when run as
 import torch  # noqa: E402
 
 from misc.backbone import load_backbone  # noqa: E402
-from benchmarking.data import GeoBenchRGB, sample_to_rgb  # noqa: E402
+from benchmarking.data import IMAGENET_MEAN, IMAGENET_STD, SAT_MEAN, SAT_STD, GeoBenchRGB, sample_to_rgb  # noqa: E402
 from benchmarking.data_gb2 import GB2_TASKS, find_gb2_task  # noqa: E402
 from benchmarking.data_s2 import GeoBenchS2, RGBOnly  # noqa: E402
 from benchmarking.features import cached_extract, load_or_compute_stats  # noqa: E402
@@ -39,6 +39,8 @@ from finetuning.data import EXTRA_BANDS, extra_band_stats  # noqa: E402
 from finetuning.model import build_model, load_trainable_state_dict  # noqa: E402
 
 SPLITS = ("train", "valid", "test")
+# --norm: the RGB mean and std the backbone was trained with.
+RGB_NORMS = {"sat": (SAT_MEAN, SAT_STD), "imagenet": (IMAGENET_MEAN, IMAGENET_STD)}
 
 
 def parse_args(argv=None):
@@ -55,6 +57,8 @@ def parse_args(argv=None):
     p.add_argument("--adapter", type=Path, default=None, help="finetuned run folder (config.json, checkpoint.pt)")
     p.add_argument("--which", default="teacher", choices=("teacher", "student"), help="with --adapter")
     p.add_argument("--fixed-rgb", action="store_true", help="plain backbone on the RGB of the finetuning preprocessing")
+    p.add_argument("--norm", default="sat", choices=tuple(RGB_NORMS),
+                   help="with --fixed-rgb: RGB normalisation; imagenet for the web (LVD-1689M) weights")
     p.add_argument("--mmearth", default=str(ROOT / "data" / "mmearth" / "data_100k_v001"),
                    help="folder with MMEarth's band statistics; with --adapter the run's own data folder is used")
     p.add_argument("--gb2-dir", type=Path, default=Path.home() / "dataset" / "geobench2",
@@ -62,6 +66,8 @@ def parse_args(argv=None):
     args = p.parse_args(argv)
     if args.task in GB2_TASKS and not (args.adapter or args.fixed_rgb):
         p.error("a GEO-Bench-2 task needs --adapter or --fixed-rgb")
+    if args.norm != "sat" and not args.fixed_rgb:
+        p.error("--norm only applies to --fixed-rgb")
     if args.adapter and (args.weights or args.fixed_rgb):
         p.error("--adapter takes the backbone from the run; do not combine it with --weights or --fixed-rgb")
     return args
@@ -113,11 +119,16 @@ def extract_all_bands(args, task) -> None:
         get_model = lambda: model  # noqa: E731
     else:
         tag = f"{args.model}-{Path(args.weights).stem if args.weights else 'random'}-fixedrgb"
+        if args.norm != "sat":  # the default keeps the folder name it always had
+            tag += f"-{args.norm}norm"
         mean, std = extra_band_stats(args.mmearth)
         get_model = functools.cache(lambda: load_backbone(args.model, weights=args.weights, device=args.device))
 
+    rgb_mean, rgb_std = RGB_NORMS[args.norm]
     for split in SPLITS:
-        dataset = GeoBenchS2(task.get_dataset(split=split), args.task, mean, std, size=args.size)
+        dataset = GeoBenchS2(
+            task.get_dataset(split=split), args.task, mean, std, size=args.size, rgb_mean=rgb_mean, rgb_std=rgb_std
+        )
         if args.fixed_rgb:
             dataset = RGBOnly(dataset)
         path = args.out / args.task / tag / f"{split}.npz"

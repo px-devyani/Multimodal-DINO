@@ -244,3 +244,31 @@ def test_fixed_rgb_runs_the_plain_backbone_on_the_finetuning_rgb(tmp_path, monke
         script.parse_args(["--task", "m-eurosat", "--adapter", str(run), "--fixed-rgb"])
     with pytest.raises(SystemExit):
         script.parse_args(["--task", "m-eurosat", "--adapter", str(run), "--weights", "w.pth"])
+
+
+def test_norm_imagenet_gets_its_own_feature_folder_and_only_works_with_fixed_rgb(tmp_path, monkeypatch):
+    import pytest
+
+    script = load_extract_script()
+    run, _, _ = make_run(tmp_path)  # only for the band statistics file in tmp_path
+    sizes = {"train": 4, "valid": 2, "test": 3}
+    monkeypatch.setattr(script, "find_task", lambda *a: fake_eurosat_task(sizes))
+    out = tmp_path / "features"
+    common = ["--task", "m-eurosat", "--model", "dinov3_vits16", "--device", "cpu", "--size", "32",
+              "--batch-size", "2", "--out", str(out), "--fixed-rgb", "--mmearth", str(tmp_path)]
+
+    torch.manual_seed(0)  # the same random backbone for both runs
+    script.main(common)
+    torch.manual_seed(0)
+    script.main([*common, "--norm", "imagenet"])
+
+    sat = load_features(out / "m-eurosat" / "dinov3_vits16-random-fixedrgb" / "test.npz")
+    imagenet = load_features(out / "m-eurosat" / "dinov3_vits16-random-fixedrgb-imagenetnorm" / "test.npz")
+    assert imagenet["cls"].shape == (3, 384)
+    assert not np.allclose(sat["cls"], imagenet["cls"], atol=1e-5)  # the input really was normalised differently
+
+    assert script.parse_args(["--task", "m-eurosat", "--fixed-rgb"]).norm == "sat"
+    with pytest.raises(SystemExit):
+        script.parse_args(["--task", "m-eurosat", "--norm", "imagenet"])  # not on the percentile-scaled path
+    with pytest.raises(SystemExit):
+        script.parse_args(["--task", "m-eurosat", "--adapter", str(run), "--norm", "imagenet"])

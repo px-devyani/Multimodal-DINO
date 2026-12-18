@@ -13,6 +13,9 @@ RGB_BANDS = ("red", "green", "blue")
 # Normalization for SAT-493M weights (DINOv3 README).
 SAT_MEAN = (0.430, 0.411, 0.296)
 SAT_STD = (0.213, 0.156, 0.143)
+# Normalization for the web (LVD-1689M) weights (DINOv3 README).
+IMAGENET_MEAN = (0.485, 0.456, 0.406)
+IMAGENET_STD = (0.229, 0.224, 0.225)
 
 
 def sample_to_rgb(sample, band_names: Sequence[str] = RGB_BANDS) -> np.ndarray:

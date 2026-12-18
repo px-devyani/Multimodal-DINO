@@ -54,10 +54,13 @@ class GeoBenchS2(Dataset):
 
     Returns (tensor (3 + 9, size, size), label). The label is an int, or for MULTILABEL_TASKS an int64
     tensor of 0/1 per class. extra_mean and extra_std are MMEarth's statistics of EXTRA_BANDS, in that
-    order (finetuning.data.extra_band_stats).
+    order (finetuning.data.extra_band_stats). rgb_mean and rgb_std normalise RGB: the SAT values the
+    finetuning uses, unless the backbone was trained with others (the web weights: IMAGENET_MEAN/STD).
     """
 
-    def __init__(self, geobench_dataset, task: str, extra_mean, extra_std, size: int = 224):
+    def __init__(
+        self, geobench_dataset, task: str, extra_mean, extra_std, size: int = 224, rgb_mean=SAT_MEAN, rgb_std=SAT_STD
+    ):
         if task not in S2_LAYOUTS:
             raise ValueError(f"No Sentinel-2 band layout for task {task!r}; known: {sorted(S2_LAYOUTS)}")
         self.ds = geobench_dataset
@@ -66,8 +69,8 @@ class GeoBenchS2(Dataset):
         self.extra_mean = np.asarray(extra_mean, dtype=np.float32)
         self.extra_std = np.asarray(extra_std, dtype=np.float32)
         self.size = size
-        self.sat_mean = np.asarray(SAT_MEAN, dtype=np.float32)[:, None, None]
-        self.sat_std = np.asarray(SAT_STD, dtype=np.float32)[:, None, None]
+        self.rgb_mean = np.asarray(rgb_mean, dtype=np.float32)[:, None, None]
+        self.rgb_std = np.asarray(rgb_std, dtype=np.float32)[:, None, None]
 
     def __len__(self) -> int:
         return len(self.ds)
@@ -86,7 +89,7 @@ class GeoBenchS2(Dataset):
         def raw(band: str) -> np.ndarray:
             return np.asarray(sample.bands[self.index[band]].data, dtype=np.float32) * self.scale
 
-        rgb = (rgb_to_unit(np.stack([raw(band) for band in RGB_BANDS])) - self.sat_mean) / self.sat_std
+        rgb = (rgb_to_unit(np.stack([raw(band) for band in RGB_BANDS])) - self.rgb_mean) / self.rgb_std
 
         extra = np.zeros((len(EXTRA_BANDS), *rgb.shape[1:]), dtype=np.float32)
         for channel, band in enumerate(EXTRA_BANDS):

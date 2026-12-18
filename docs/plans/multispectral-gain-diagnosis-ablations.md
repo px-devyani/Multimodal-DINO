@@ -255,3 +255,9 @@ would be a separate plan, and the LoRA / zero-init line-review rule applies.
   default grid: m-bigearthnet −1.26 micro-F1, −2.48 mAP; benv2 −0.19, −0.15; at 128 px −1.54, −3.08, all
   within 0.15 points of the wide-grid numbers. Chosen LR 0.2 to 1.0; it is 1.0 in 6 of 18 runs (5 of them
   at 128 px), where the curve is flat. The results notes now hold the default-grid numbers.
+- **Related test, 2026-12-17 (own plan, [backbone-resolution-mismatch-sat-vs-web.md](backbone-resolution-mismatch-sat-vs-web.md)):**
+  frozen web ViT-L/16 (LVD-1689M) against the satellite baseline, RGB only,
+  [sat-vs-web-backbone.md](../results/sat-vs-web-backbone.md). Mixed: web is ahead on m-so2sat (+6.0 linear)
+  and m-eurosat (+0.6 linear, +7.6 kNN); satellite is ahead on m-brick-kiln, m-bigearthnet and benv2 (1.2 to
+  1.7 points linear). The 0.6 m pretraining gives at most a small advantage at 10 m; the test does not
+  separate resolution from the other differences in the pretraining data.

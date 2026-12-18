@@ -3,7 +3,7 @@ import pytest
 import torch
 from geobench.dataset import Band, Sample, sentinel2_13_bands
 
-from benchmarking.data import SAT_MEAN, SAT_STD
+from benchmarking.data import IMAGENET_MEAN, IMAGENET_STD, SAT_MEAN, SAT_STD
 from benchmarking.data_s2 import S2_LAYOUTS, GeoBenchS2, RGBOnly
 from benchmarking.tests.test_data import FakeGeobenchDataset
 from finetuning.data import EXTRA_BANDS, RGB_BANDS, rgb_to_unit
@@ -190,3 +190,16 @@ def test_real_bigearthnet_bands_and_labels():
     assert 0.8 < mean["B8A"] / mean["B8"] < 1.25
     assert 0.8 < mean["B9"] / mean["B8A"] < 1.25  # L2A: B9 is as bright as B8A (in L1C it is much darker)
     assert mean["B1"] < mean["B5"] < mean["B6"] < mean["B7"]  # vegetation: reflectance rises through the red edge
+
+
+def test_rgb_mean_and_std_can_be_replaced_and_the_extra_bands_do_not_change():
+    stored = [1000 + 100 * k for k in range(13)]
+    sample = FakeGeobenchDataset([make_sample(stored)])
+    default, _ = GeoBenchS2(sample, "m-eurosat", *NO_SCALING, size=8)[0]
+    imagenet, _ = GeoBenchS2(sample, "m-eurosat", *NO_SCALING, size=8, rgb_mean=IMAGENET_MEAN, rgb_std=IMAGENET_STD)[0]
+
+    raw_rgb = np.asarray([1300, 1200, 1100], dtype=np.float32)  # B4, B3, B2 at storage index 3, 2, 1
+    want = (rgb_to_unit(raw_rgb) - np.asarray(IMAGENET_MEAN)) / np.asarray(IMAGENET_STD)
+    np.testing.assert_allclose(imagenet[:3, 0, 0], want, rtol=1e-4)
+    np.testing.assert_allclose(default[:3, 0, 0], expected_rgb(raw_rgb), rtol=1e-4)  # SAT stays the default
+    assert torch.equal(imagenet[3:], default[3:])

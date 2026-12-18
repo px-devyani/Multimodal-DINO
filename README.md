@@ -47,6 +47,9 @@ The Hub file uses `transformers` parameter names. The converter maps it to DINOv
 Either way, **keep the name ending in `-eadcf0ff.pth`**. DINOv3 picks the SAT architecture variant from that
 suffix, and `load_backbone` refuses a renamed ViT-L file.
 
+The web ViT-L/16 (`dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth`, Meta's download form) works the same way.
+Extract its features with `--fixed-rgb --norm imagenet`: it expects the ImageNet mean/std, not the SAT ones.
+
 ## 3. Extract features (frozen backbone, cached)
 ```bash
 .venv/bin/python benchmarking/scripts/extract_features.py --task m-eurosat \
