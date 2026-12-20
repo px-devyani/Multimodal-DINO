@@ -268,3 +268,10 @@ would be a separate plan, and the LoRA / zero-init line-review rule applies.
   +1.4, m-eurosat unchanged. Against the original weights A9 is +2.5 linear on m-so2sat and still −0.7
   micro-F1 / −1.7 mAP linear on m-bigearthnet. The hold-out anchor distance ends at 0.247 (A0: 0.004). One
   training seed, no paired intervals.
+- **Pixel-scale sweep, 2026-12-18 (its own plan, frozen backbone only):**
+  [pixel-scale-sweep.md](../results/pixel-scale-sweep.md). Enlarging a tile from native size to 224 px gains
+  1 to 3 points on the linear probe (clear on m-eurosat, in mAP on m-bigearthnet and benv2); 224 to 448 px is
+  flat on the two tasks run; with tokens per pass fixed (112 px windows) pixel scale gives no gain on three of
+  five tasks. So the 224 px input already captures what enlargement gives the frozen model, and the cost at
+  native size comes mostly from the coarse token grid. Stopped early: 448 px ran on two tasks only. It also
+  added the size to the feature folder name, the item Phase 3 listed.

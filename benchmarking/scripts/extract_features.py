@@ -10,7 +10,8 @@ Example:
 
 A finetuned model (folder written by finetuning/scripts/train.py) is given with --adapter. It gets all
 Sentinel-2 bands, preprocessed as in finetuning (benchmarking/data_s2.py); features go to
-<out>/<task>/<run>-<teacher|student>-step<N>/. --fixed-rgb gives the plain backbone the RGB channels of
+<out>/<task>/<run>-<teacher|student>-step<N>/. With a --size other than 224 the folder name ends in
+-size<S>, and with --window in -win<W>. --fixed-rgb gives the plain backbone the RGB channels of
 that same preprocessing, as the baseline to compare a finetuned model with:
     python benchmarking/scripts/extract_features.py --task m-eurosat --adapter weights/finetuned/<run>
     python benchmarking/scripts/extract_features.py --task m-eurosat --fixed-rgb \
@@ -39,6 +40,7 @@ from finetuning.data import EXTRA_BANDS, extra_band_stats  # noqa: E402
 from finetuning.model import build_model, load_trainable_state_dict  # noqa: E402
 
 SPLITS = ("train", "valid", "test")
+DEFAULT_SIZE = 224
 # --norm: the RGB mean and std the backbone was trained with.
 RGB_NORMS = {"sat": (SAT_MEAN, SAT_STD), "imagenet": (IMAGENET_MEAN, IMAGENET_STD)}
 
@@ -52,7 +54,10 @@ def parse_args(argv=None):
     p.add_argument("--model", default="dinov3_vitl16")
     p.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
     p.add_argument("--batch-size", type=int, default=32)
-    p.add_argument("--size", type=int, default=224, help="input resolution (multiple of 16)")
+    p.add_argument("--size", type=int, default=DEFAULT_SIZE, help="input resolution (multiple of 16)")
+    p.add_argument("--window", type=int, default=None,
+                   help="cut the resized image into windows of this many pixels, run the model on each and "
+                        "average the features (multiple of 16 that divides --size)")
     p.add_argument("--out", type=Path, default=ROOT / "features")
     p.add_argument("--adapter", type=Path, default=None, help="finetuned run folder (config.json, checkpoint.pt)")
     p.add_argument("--which", default="teacher", choices=("teacher", "student"), help="with --adapter")
@@ -70,7 +75,16 @@ def parse_args(argv=None):
         p.error("--norm only applies to --fixed-rgb")
     if args.adapter and (args.weights or args.fixed_rgb):
         p.error("--adapter takes the backbone from the run; do not combine it with --weights or --fixed-rgb")
+    if args.window is not None and (args.window <= 0 or args.window % 16 or args.size % args.window):
+        p.error("--window must be a multiple of 16 that divides --size")
     return args
+
+
+def size_suffix(args) -> str:
+    """End of the feature folder name for another input size or a window. Empty at the default size without
+    a window, so those folders keep the name they always had."""
+    suffix = f"-size{args.size}" if args.size != DEFAULT_SIZE else ""
+    return suffix + (f"-win{args.window}" if args.window else "")
 
 
 def find_task(name, benchmark, benchmark_dir, gb2_dir=None):
@@ -123,6 +137,7 @@ def extract_all_bands(args, task) -> None:
             tag += f"-{args.norm}norm"
         mean, std = extra_band_stats(args.mmearth)
         get_model = functools.cache(lambda: load_backbone(args.model, weights=args.weights, device=args.device))
+    tag += size_suffix(args)
 
     rgb_mean, rgb_std = RGB_NORMS[args.norm]
     for split in SPLITS:
@@ -132,7 +147,9 @@ def extract_all_bands(args, task) -> None:
         if args.fixed_rgb:
             dataset = RGBOnly(dataset)
         path = args.out / args.task / tag / f"{split}.npz"
-        feats = cached_extract(path, get_model, dataset, batch_size=args.batch_size, device=args.device)
+        feats = cached_extract(
+            path, get_model, dataset, batch_size=args.batch_size, device=args.device, window=args.window
+        )
         print(f"[{args.task}] {split}: {feats['cls'].shape[0]} samples, dim {feats['cls'].shape[1]} -> {path}")
 
 
@@ -141,7 +158,7 @@ def main(argv=None):
     task = find_task(args.task, args.benchmark, args.benchmark_dir, args.gb2_dir)
     if args.adapter or args.fixed_rgb:
         return extract_all_bands(args, task)
-    tag = f"{args.model}-{Path(args.weights).stem if args.weights else 'random'}"
+    tag = f"{args.model}-{Path(args.weights).stem if args.weights else 'random'}" + size_suffix(args)
     task_dir = args.out / args.task
 
     train_raw = task.get_dataset(split="train")
@@ -156,7 +173,9 @@ def main(argv=None):
     for split in SPLITS:
         dataset = GeoBenchRGB(task.get_dataset(split=split), lo, hi, size=args.size)
         path = task_dir / tag / f"{split}.npz"
-        feats = cached_extract(path, get_model, dataset, batch_size=args.batch_size, device=args.device)
+        feats = cached_extract(
+            path, get_model, dataset, batch_size=args.batch_size, device=args.device, window=args.window
+        )
         print(f"[{args.task}] {split}: {feats['cls'].shape[0]} samples, dim {feats['cls'].shape[1]} -> {path}")
 
 

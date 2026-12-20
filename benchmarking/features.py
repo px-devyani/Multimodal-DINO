@@ -12,18 +12,36 @@ from misc.backbone import extract
 from benchmarking.data import compute_percentile_stats
 
 
+def extract_windows(model: torch.nn.Module, images: torch.Tensor, window: int) -> dict[str, torch.Tensor]:
+    """Like misc.backbone.extract, but each image is cut into non-overlapping window x window pieces that
+    the model sees one by one; the features of an image are the mean over its pieces."""
+    b, c, h, w = images.shape
+    if h % window or w % window:
+        raise ValueError(f"The window ({window}) must divide the image size ({h} x {w})")
+    rows, cols = h // window, w // window
+    # (B, C, rows, window, cols, window) -> (B * rows * cols, C, window, window), the pieces of one image together
+    pieces = images.reshape(b, c, rows, window, cols, window).permute(0, 2, 4, 1, 3, 5)
+    feats = extract(model, pieces.reshape(b * rows * cols, c, window, window))
+    return {name: f.reshape(b, rows * cols, -1).mean(dim=1) for name, f in feats.items()}
+
+
 def extract_split(
     model: torch.nn.Module,
     dataset: Dataset,
     batch_size: int = 32,
     device: str = "cpu",
     num_workers: int = 0,
+    window: int | None = None,
 ) -> dict[str, np.ndarray]:
-    """Return {"cls", "patch_mean"} float32 (N, D) arrays and int64 "labels" (N,)."""
+    """Return {"cls", "patch_mean"} float32 (N, D) arrays and int64 "labels" (N,).
+
+    window: if given, the features are the mean over the image's windows (extract_windows).
+    """
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers)
     cls, patch_mean, labels = [], [], []
     for images, y in loader:
-        feats = extract(model, images.to(device))
+        images = images.to(device)
+        feats = extract_windows(model, images, window) if window else extract(model, images)
         cls.append(feats["cls"].float().cpu().numpy())
         patch_mean.append(feats["patch_mean"].float().cpu().numpy())
         labels.append(np.asarray(y, dtype=np.int64))

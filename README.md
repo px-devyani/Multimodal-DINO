@@ -50,6 +50,9 @@ suffix, and `load_backbone` refuses a renamed ViT-L file.
 The web ViT-L/16 (`dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth`, Meta's download form) works the same way.
 Extract its features with `--fixed-rgb --norm imagenet`: it expects the ImageNet mean/std, not the SAT ones.
 
+With a `--size` other than 224 the feature folder name ends in `-size<S>`. `--window W` cuts the resized image
+into `W` px windows, runs the model on each and averages the features (folder name ends in `-win<W>`).
+
 ## 3. Extract features (frozen backbone, cached)
 ```bash
 .venv/bin/python benchmarking/scripts/extract_features.py --task m-eurosat \

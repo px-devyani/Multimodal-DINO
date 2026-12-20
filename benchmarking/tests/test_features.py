@@ -109,7 +109,7 @@ def test_extract_features_main_end_to_end_on_fake_task(tmp_path, monkeypatch):
 
     assert (tmp_path / "m-fake" / "stats.json").is_file()
     for split, n in sizes.items():
-        feats = load_features(tmp_path / "m-fake" / "dinov3_vits16-random" / f"{split}.npz")
+        feats = load_features(tmp_path / "m-fake" / "dinov3_vits16-random-size32" / f"{split}.npz")
         assert feats["cls"].shape == (n, 384)
         np.testing.assert_array_equal(feats["labels"], np.arange(n) % 2)
 
@@ -208,7 +208,7 @@ def test_adapter_features_use_all_bands_and_are_named_after_run_model_and_step(t
     script.main([*common, "--adapter", str(run), "--which", "student"])
 
     for split, n in sizes.items():
-        feats = load_features(out / "m-eurosat" / "run_a-teacher-step7" / f"{split}.npz")
+        feats = load_features(out / "m-eurosat" / "run_a-teacher-step7-size32" / f"{split}.npz")
         assert feats["cls"].shape == (n, 384)
         np.testing.assert_array_equal(feats["labels"], np.arange(n) % 2)
     assert not (out / "m-eurosat" / "stats.json").exists()  # no percentile scaling on this path
@@ -220,8 +220,8 @@ def test_adapter_features_use_all_bands_and_are_named_after_run_model_and_step(t
     dataset = GeoBenchS2(fake_eurosat_task(sizes).get_dataset("test"), "m-eurosat", *extra_band_stats(tmp_path), size=32)
     with torch.no_grad():
         want = teacher.forward_features(torch.stack([dataset[i][0] for i in range(3)]))["x_norm_clstoken"]
-    teacher_feats = load_features(out / "m-eurosat" / "run_a-teacher-step7" / "test.npz")
-    student_feats = load_features(out / "m-eurosat" / "run_a-student-step7" / "test.npz")
+    teacher_feats = load_features(out / "m-eurosat" / "run_a-teacher-step7-size32" / "test.npz")
+    student_feats = load_features(out / "m-eurosat" / "run_a-student-step7-size32" / "test.npz")
     np.testing.assert_allclose(teacher_feats["cls"], want.numpy(), atol=1e-5)
     assert not np.allclose(teacher_feats["cls"], student_feats["cls"], atol=1e-5)
 
@@ -238,7 +238,7 @@ def test_fixed_rgb_runs_the_plain_backbone_on_the_finetuning_rgb(tmp_path, monke
     script.main(["--task", "m-eurosat", "--model", "dinov3_vits16", "--device", "cpu", "--size", "32",
                  "--batch-size", "2", "--out", str(out), "--fixed-rgb", "--mmearth", str(tmp_path)])
 
-    feats = load_features(out / "m-eurosat" / "dinov3_vits16-random-fixedrgb" / "test.npz")
+    feats = load_features(out / "m-eurosat" / "dinov3_vits16-random-fixedrgb-size32" / "test.npz")
     assert feats["cls"].shape == (3, 384)
     with pytest.raises(SystemExit):
         script.parse_args(["--task", "m-eurosat", "--adapter", str(run), "--fixed-rgb"])
@@ -262,8 +262,8 @@ def test_norm_imagenet_gets_its_own_feature_folder_and_only_works_with_fixed_rgb
     torch.manual_seed(0)
     script.main([*common, "--norm", "imagenet"])
 
-    sat = load_features(out / "m-eurosat" / "dinov3_vits16-random-fixedrgb" / "test.npz")
-    imagenet = load_features(out / "m-eurosat" / "dinov3_vits16-random-fixedrgb-imagenetnorm" / "test.npz")
+    sat = load_features(out / "m-eurosat" / "dinov3_vits16-random-fixedrgb-size32" / "test.npz")
+    imagenet = load_features(out / "m-eurosat" / "dinov3_vits16-random-fixedrgb-imagenetnorm-size32" / "test.npz")
     assert imagenet["cls"].shape == (3, 384)
     assert not np.allclose(sat["cls"], imagenet["cls"], atol=1e-5)  # the input really was normalised differently
 
@@ -272,3 +272,65 @@ def test_norm_imagenet_gets_its_own_feature_folder_and_only_works_with_fixed_rgb
         script.parse_args(["--task", "m-eurosat", "--norm", "imagenet"])  # not on the percentile-scaled path
     with pytest.raises(SystemExit):
         script.parse_args(["--task", "m-eurosat", "--adapter", str(run), "--norm", "imagenet"])
+
+
+# ---- input size and windows (pixel-scale sweep) ----
+
+
+def test_extract_split_with_a_window_of_the_image_size_changes_nothing(tiny_backbone):
+    plain = extract_split(tiny_backbone, TinyImages(), batch_size=2, device="cpu")
+    windowed = extract_split(tiny_backbone, TinyImages(), batch_size=2, device="cpu", window=32)
+    np.testing.assert_allclose(windowed["cls"], plain["cls"], atol=1e-5)
+    np.testing.assert_allclose(windowed["patch_mean"], plain["patch_mean"], atol=1e-5)
+
+
+def test_extract_split_with_windows_averages_the_features_of_each_images_windows(tiny_backbone):
+    import pytest
+
+    from misc.backbone import extract
+
+    images = TinyImages()
+    feats = extract_split(tiny_backbone, images, batch_size=2, device="cpu", window=16)
+
+    assert feats["cls"].shape == (5, 384)
+    np.testing.assert_array_equal(feats["labels"], np.arange(5))
+    for i in (0, 4):  # the four 16 px quadrants of one image, extracted one by one
+        quadrants = torch.stack([images.x[i][:, r : r + 16, c : c + 16] for r in (0, 16) for c in (0, 16)])
+        want = extract(tiny_backbone, quadrants)
+        np.testing.assert_allclose(feats["cls"][i], want["cls"].mean(dim=0).numpy(), atol=1e-5)
+        np.testing.assert_allclose(feats["patch_mean"][i], want["patch_mean"].mean(dim=0).numpy(), atol=1e-5)
+
+    with pytest.raises(ValueError, match="window"):
+        extract_split(tiny_backbone, images, batch_size=2, device="cpu", window=24)  # 32 is not a multiple of 24
+
+
+def test_size_and_window_are_in_the_feature_folder_name_except_at_the_default_size(tmp_path, monkeypatch):
+    import pytest
+
+    script = load_extract_script()
+    run, _, _ = make_run(tmp_path)  # only for the band statistics file in tmp_path
+    sizes = {"train": 4, "valid": 2, "test": 3}
+    monkeypatch.setattr(script, "find_task", lambda *a: fake_eurosat_task(sizes))
+    out = tmp_path / "features"
+    common = ["--task", "m-eurosat", "--model", "dinov3_vits16", "--device", "cpu", "--batch-size", "2",
+              "--out", str(out), "--fixed-rgb", "--mmearth", str(tmp_path)]
+
+    torch.manual_seed(0)  # the same random backbone for both runs
+    script.main([*common, "--size", "64"])
+    torch.manual_seed(0)
+    script.main([*common, "--size", "64", "--window", "32"])
+
+    whole = load_features(out / "m-eurosat" / "dinov3_vits16-random-fixedrgb-size64" / "test.npz")
+    windows = load_features(out / "m-eurosat" / "dinov3_vits16-random-fixedrgb-size64-win32" / "test.npz")
+    assert whole["cls"].shape == windows["cls"].shape == (3, 384)
+    assert not np.allclose(whole["cls"], windows["cls"], atol=1e-5)
+
+    # At the default size the folder keeps the name it always had.
+    assert script.size_suffix(script.parse_args(["--task", "m-eurosat"])) == ""
+    assert script.size_suffix(script.parse_args(["--task", "m-eurosat", "--size", "224"])) == ""
+    assert script.size_suffix(script.parse_args(["--task", "m-eurosat", "--window", "112"])) == "-win112"
+
+    with pytest.raises(SystemExit):
+        script.parse_args(["--task", "m-eurosat", "--size", "64", "--window", "24"])  # not a multiple of 16
+    with pytest.raises(SystemExit):
+        script.parse_args(["--task", "m-eurosat", "--size", "64", "--window", "48"])  # does not divide the size
