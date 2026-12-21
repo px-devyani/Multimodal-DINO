@@ -127,7 +127,7 @@ def load_extract_script():
     return script
 
 
-def make_run(tmp_path, lora_blocks=2):
+def make_run(tmp_path, lora_blocks=2, patch_size=None):
     """A finished training run of the tiny model, written the way train.py writes it, and the two models in it."""
     import copy
 
@@ -135,7 +135,9 @@ def make_run(tmp_path, lora_blocks=2):
     from misc.backbone import load_backbone
 
     torch.manual_seed(0)
-    student = build_model(load_backbone("dinov3_vits16"), n_extra=9, lora_blocks=range(lora_blocks))
+    student = build_model(
+        load_backbone("dinov3_vits16"), n_extra=9, lora_blocks=range(lora_blocks), patch_size=patch_size
+    )
     teacher = copy.deepcopy(student)
     with torch.no_grad():  # stand-in for training: different values in the student and in the teacher
         for model in (student, teacher):
@@ -149,6 +151,8 @@ def make_run(tmp_path, lora_blocks=2):
     (tmp_path / "data_fake_band_stats.json").write_text(json.dumps(band_stats))
     config = {"model": "dinov3_vits16", "weights": None, "seed": 0, "rank": 16, "alpha": 16.0,
               "lora_blocks": lora_blocks, "train_rgb": False, "data": str(tmp_path)}
+    if patch_size is not None:  # a run from before --patch-size existed has no such setting
+        config["patch_size"] = patch_size
     (run / "config.json").write_text(json.dumps(config))
     checkpoint = {"student": trainable_state_dict(student), "teacher": trainable_state_dict(teacher), "step": 7}
     torch.save(checkpoint, run / "checkpoint.pt")
@@ -168,6 +172,21 @@ def test_load_adapted_rebuilds_the_saved_teacher_or_student(tmp_path):
             want, got = saved.forward_features(x), model.forward_features(x)
         assert torch.equal(got["x_norm_clstoken"], want["x_norm_clstoken"]), which
         assert torch.equal(got["x_norm_patchtokens"], want["x_norm_patchtokens"]), which
+
+
+def test_load_adapted_rebuilds_a_run_with_patch_size_8(tmp_path):
+    script = load_extract_script()
+    run, _, teacher = make_run(tmp_path, patch_size=8)
+    x = torch.randn(2, 12, 32, 32)
+
+    model, config, _ = script.load_adapted(run)
+
+    assert config["patch_size"] == 8 and model.patch_size == 8
+    with torch.no_grad():
+        want, got = teacher.forward_features(x), model.forward_features(x)
+    assert got["x_norm_patchtokens"].shape == (2, 4 * 4, 384)  # 32 px at patch 8
+    assert torch.equal(got["x_norm_clstoken"], want["x_norm_clstoken"])
+    assert torch.equal(got["x_norm_patchtokens"], want["x_norm_patchtokens"])
 
 
 def test_load_adapted_rejects_settings_that_do_not_match_the_checkpoint(tmp_path):

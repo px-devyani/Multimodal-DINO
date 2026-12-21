@@ -4,10 +4,14 @@ Three models, all built from the same DINOv3 weights:
     reference  plain frozen DINOv3 on RGB, never updated
     student    adapted model; its extra-band kernel and its LoRA matrices (--lora-blocks: in the first
                N blocks, default 0 = no LoRA) are the only tensors that train; with --train-rgb the
-               RGB patch-embedding kernel and bias train too
+               RGB patch-embedding kernel and bias train too; with --patch-size 8 its RGB and
+               extra-band patches are 8 px instead of DINOv3's 16 (finetuning.model.set_patch_size)
     teacher    copy of the student whose adapter tensors follow the student's by a moving average
 
 The loss is finetuning.objective.compute_loss (one view; --band-dropout zeroes extra bands for the student).
+The anchor to plain DINOv3 is off by default (--anchor-weight 0): its distance is logged, not trained on.
+With --micro-batch M a step runs its batch in passes of M tiles and adds up their gradients before the one
+update (less memory). The update is that of the whole batch except for KoLeo, which then compares M tiles.
 
 Output in <out>/:
     checkpoint.pt  adapter tensors of the student and the teacher, optimiser state, step
@@ -45,7 +49,7 @@ from finetuning.tracking import NullTracker, start_run  # noqa: E402
 from misc.backbone import load_backbone  # noqa: E402
 
 # A resumed run must use the same values for these as the run it continues.
-RESUME_KEYS = ("model", "lora_blocks", "train_rgb", "band_dropout", "rank", "alpha", "steps", "batch_size", "lr", "weight_decay", "warmup", "ema", "seed")
+RESUME_KEYS = ("model", "lora_blocks", "train_rgb", "patch_size", "band_dropout", "anchor_weight", "rank", "alpha", "steps", "batch_size", "micro_batch", "lr", "weight_decay", "warmup", "ema", "seed")
 
 
 def parse_args(argv=None):
@@ -57,10 +61,12 @@ def parse_args(argv=None):
     p.add_argument("--device", default="cpu")
     p.add_argument("--lora-blocks", type=int, default=0, help="LoRA in the first N blocks; 0 = none, up to all")
     p.add_argument("--train-rgb", action="store_true", help="also train the RGB patch-embedding kernel and bias")
+    p.add_argument("--patch-size", type=int, default=None, help="patch size in px for all bands; default the backbone's (16)")
     p.add_argument("--rank", type=int, default=16)
     p.add_argument("--alpha", type=float, default=16.0)
     p.add_argument("--steps", type=int, default=300)
     p.add_argument("--batch-size", type=int, default=16)
+    p.add_argument("--micro-batch", type=int, default=None, help="tiles per forward/backward pass; default the whole batch")
     p.add_argument("--lr", type=float, default=2e-4)
     p.add_argument("--weight-decay", type=float, default=0.04)
     p.add_argument("--warmup", type=int, default=None, help="warmup steps; default 10%% of --steps")
@@ -68,7 +74,7 @@ def parse_args(argv=None):
     p.add_argument("--ema", type=float, default=0.994, help="teacher momentum")
     p.add_argument("--band-dropout", type=float, default=0.0, help="probability that the student loses an extra band")
     p.add_argument("--koleo-weight", type=float, default=0.1)
-    p.add_argument("--anchor-weight", type=float, default=1.0)
+    p.add_argument("--anchor-weight", type=float, default=0.0, help="0 = the anchor is measured, not trained on")
     p.add_argument("--eval-every", type=int, default=100, help="steps between hold-out checks; 0 = never")
     p.add_argument("--eval-batches", type=int, default=8)
     p.add_argument("--save-every", type=int, default=100)
@@ -82,6 +88,10 @@ def parse_args(argv=None):
     args = p.parse_args(argv)
     if args.lora_blocks < 0:
         p.error("--lora-blocks must be 0 or more")
+    if args.patch_size is not None and args.patch_size < 1:
+        p.error("--patch-size must be 1 or more")
+    if args.micro_batch is not None and args.micro_batch < 1:
+        p.error("--micro-batch must be 1 or more")
     if not 0 <= args.band_dropout <= 1:
         p.error("--band-dropout must be between 0 and 1")
     if args.warmup is None:
@@ -176,6 +186,8 @@ def main(argv=None):
             del config["lora_blocks"]
         saved.setdefault("train_rgb", False)  # runs from before --train-rgb existed had it frozen
         saved.setdefault("band_dropout", 0.0)  # and no band dropout
+        saved.setdefault("patch_size", None)  # and the backbone's own patch size
+        saved.setdefault("micro_batch", None)  # and the whole batch in one pass
         changed = [k for k in RESUME_KEYS if saved.get(k) != config.get(k)]
         if changed:
             raise ValueError(f"--resume: these settings differ from the saved run: {changed}")
@@ -189,6 +201,7 @@ def main(argv=None):
         args.alpha,
         lora_blocks=lora_blocks,
         train_rgb=args.train_rgb,
+        patch_size=args.patch_size,
     )
     # The teacher keeps the student's requires_grad flags so that trainable_state_dict works on it;
     # it only ever runs under no_grad and is never given to the optimiser.
@@ -241,21 +254,30 @@ def main(argv=None):
             grid = (x.shape[2] // student.patch_size, x.shape[3] // student.patch_size)
             masks = sample_patch_masks(x.shape[0], grid)
 
-            parts = compute_loss(
-                student,
-                teacher,
-                reference,
-                x,
-                masks,
-                koleo_weight=args.koleo_weight,
-                anchor_weight=args.anchor_weight,
-                band_dropout=args.band_dropout,
-            )
+            # One update per step. The batch runs in passes of --micro-batch tiles (default: one pass);
+            # each pass adds its gradient, weighted by its share of the batch, so only one pass's
+            # activations are in memory at a time.
+            optimiser.zero_grad()
+            micro = args.micro_batch or x.shape[0]
+            parts = {}
+            for i in range(0, x.shape[0], micro):
+                part = compute_loss(
+                    student,
+                    teacher,
+                    reference,
+                    x[i : i + micro],
+                    masks[i : i + micro],
+                    koleo_weight=args.koleo_weight,
+                    anchor_weight=args.anchor_weight,
+                    band_dropout=args.band_dropout,
+                )
+                share = x[i : i + micro].shape[0] / x.shape[0]
+                (share * part["loss"]).backward()
+                for name, value in part.items():
+                    parts[name] = parts.get(name, 0.0) + share * value.detach()
             lr = lr_at(step, args.lr, args.warmup, args.steps)
             for group in optimiser.param_groups:
                 group["lr"] = lr
-            optimiser.zero_grad()
-            parts["loss"].backward()
             torch.nn.utils.clip_grad_norm_(params, args.clip_grad)
             optimiser.step()
             ema_update(teacher, student, args.ema)

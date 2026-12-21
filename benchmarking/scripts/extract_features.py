@@ -117,6 +117,7 @@ def load_adapted(run: Path, which: str = "teacher", device: str = "cpu") -> tupl
         config["alpha"],
         lora_blocks=lora_blocks,
         train_rgb=config.get("train_rgb", False),
+        patch_size=config.get("patch_size"),  # absent in runs from before --patch-size: the backbone's own
     )
     checkpoint = torch.load(run / "checkpoint.pt", map_location="cpu")
     load_trainable_state_dict(model, checkpoint[which])

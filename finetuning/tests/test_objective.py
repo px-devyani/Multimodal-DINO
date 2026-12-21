@@ -339,3 +339,43 @@ def test_an_anchor_weight_of_zero_still_measures_the_anchor_but_without_gradient
     assert unweighted["loss"].item() == pytest.approx((weighted["loss"] - weighted["anchor"]).item(), abs=1e-5)
     unweighted["loss"].backward()  # the rest of the loss still trains the student
     assert any(p.grad is not None and torch.count_nonzero(p.grad) > 0 for p in student.parameters())
+
+
+def test_by_default_the_anchor_is_measured_but_not_part_of_the_loss(models):
+    student, teacher, reference = models
+    reference = copy.deepcopy(reference)  # the fixture's backbone is shared between tests
+    open_layer_scales(student, teacher, reference)
+    with torch.no_grad():  # move the student away from plain DINOv3, so that the anchor is not zero
+        for name, p in student.named_parameters():
+            if ".lora_b." in name:
+                p.normal_(std=0.02)
+    x = torch.randn(4, 3 + N_EXTRA, 64, 64)
+
+    out = compute_loss(student, teacher, reference, x, None)
+
+    assert out["anchor"].item() > 1e-4 and not out["anchor"].requires_grad
+    assert out["loss"].item() == pytest.approx((out["cls"] + out["patch"] + 0.1 * out["koleo"]).item(), abs=1e-5)
+
+
+# ---- a student with a smaller patch size than the reference ----
+
+
+def test_a_patch_8_student_is_compared_with_the_reference_on_the_image_enlarged_2x(tiny_backbone):
+    torch.manual_seed(0)
+    reference = copy.deepcopy(tiny_backbone)  # the fixture's backbone is shared between tests
+    student = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, patch_size=8)
+    teacher = copy.deepcopy(student)
+    seen = []
+    record_inputs(reference, seen)
+    x = torch.randn(4, 3 + N_EXTRA, 64, 64)
+    masks = sample_patch_masks(batch=4, grid=(8, 8))  # 64 px at patch 8
+
+    out = compute_loss(student, teacher, reference, x, masks, anchor_weight=1.0)
+
+    assert len(seen) == 1 and seen[0].shape == (4, 3, 128, 128)
+    assert torch.equal(seen[0][:, :, 0::2, 0::2], x[:, :3])  # every pixel repeated 2 x 2 times
+    assert torch.equal(seen[0][:, :, 1::2, 1::2], x[:, :3])
+    assert out["anchor"].item() == pytest.approx(0.0, abs=1e-5)  # step 0: the student is the reference
+    assert out["patch"].item() > 0
+    out["loss"].backward()
+    assert torch.count_nonzero(student.patch_embed.extra.weight.grad) > 0

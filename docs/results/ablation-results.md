@@ -95,6 +95,9 @@ python benchmarking/scripts/compare_results.py \
 
 For m-bigearthnet, add `--multilabel` to the three `evaluate.py` calls. Training took 50 minutes on MPS.
 
+Since 2026-12-21 `--anchor-weight` defaults to 0. A0 was trained when the default was 1.0: to reproduce it,
+use the command above with `--anchor-weight 1` and the A0 folder as `--out`.
+
 MLflow: experiment `ablations`, run `lora3-rgbfrozen-nodrop-noanchor`. Logs:
 `results/logs/train-lora3-rgbfrozen-nodrop-noanchor.log` and `results/logs/<task>-noanchor.log`. Weights,
 features and results are not in git.

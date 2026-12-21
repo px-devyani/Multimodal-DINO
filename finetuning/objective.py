@@ -7,6 +7,8 @@ L_patch   the same for patch tokens, at the student's masked patches only (as DI
 L_koleo   DINOv3's KoLeo regulariser on the student's CLS tokens (spreads the batch apart)
 L_anchor  cosine distance between the student on RGB only and plain frozen DINOv3 (CLS + all patches)
 
+anchor_weight is 0 by default: L_anchor is then only measured, and nothing trains on it.
+
 The teacher is a copy of the student whose adapter tensors follow the student's by a moving average.
 With band dropout the student sees some extra bands zeroed, while the teacher always sees all bands.
 """
@@ -105,7 +107,7 @@ def compute_loss(
     cls_weight: float = 1.0,
     patch_weight: float = 1.0,
     koleo_weight: float = 0.1,
-    anchor_weight: float = 1.0,
+    anchor_weight: float = 0.0,
     band_dropout: float = 0.0,
 ) -> dict[str, Tensor]:
     """The loss for one batch x of shape (B, 3 + n_extra, H, W), and its four parts.
@@ -113,10 +115,17 @@ def compute_loss(
     student, teacher: adapted models (finetuning.model.build_model); reference: the plain backbone.
     masks: bool (B, n_patches) from sample_patch_masks, or None for no masking.
     band_dropout: probability that an extra band is zeroed in the student's input (drop_extra_bands).
+    A student with a smaller patch size than the reference (build_model's patch_size) is compared with
+    the reference on the enlarged image, where both have the same token grid.
     """
+    rgb = x[:, :3]
+    enlarge = reference.patch_size // student.patch_size
+    if enlarge > 1:
+        # Nearest neighbour: with it the student equals the reference at step 0 (model.set_patch_size).
+        rgb = F.interpolate(rgb, scale_factor=enlarge, mode="nearest")
     with torch.no_grad():
         teacher_out = teacher.forward_features(x)
-        reference_out = reference.forward_features(x[:, :3])
+        reference_out = reference.forward_features(rgb)
 
     if masks is not None:
         masks = masks.to(x.device)

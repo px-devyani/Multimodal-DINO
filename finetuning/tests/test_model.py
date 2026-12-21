@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 from finetuning.model import (
@@ -173,6 +174,92 @@ def test_train_rgb_state_round_trips_and_needs_a_model_built_the_same_way(tiny_b
     rgb_frozen = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, lora_blocks=[0])
     with pytest.raises(ValueError, match="unexpected"):
         load_trainable_state_dict(rgb_frozen, state)
+
+
+# ---- patch size ----
+
+
+def test_patch_size_8_gives_8_px_kernels_for_rgb_and_extra_bands(tiny_backbone):
+    model = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, patch_size=8)
+
+    assert model.patch_size == 8
+    assert model.patch_embed.rgb.proj.weight.shape == (384, 3, 8, 8)
+    assert model.patch_embed.rgb.proj.stride == (8, 8)
+    assert model.patch_embed.extra.weight.shape == (384, N_EXTRA, 8, 8)
+    assert model.patch_embed.extra.stride == (8, 8)
+    assert torch.count_nonzero(model.patch_embed.extra.weight) == 0
+    with torch.no_grad():
+        assert features(model, torch.randn(2, 3 + N_EXTRA, 64, 64))[1].shape == (2, 8 * 8, 384)
+    # The backbone the model was built from (a copy was given) keeps its 16 px kernel.
+    assert tiny_backbone.patch_embed.proj.weight.shape == (384, 3, 16, 16)
+
+
+def test_patch_size_8_kernel_is_the_sum_of_2x2_blocks_and_keeps_the_bias(tiny_backbone):
+    model = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, patch_size=8)
+    old, new = tiny_backbone.patch_embed.proj, model.patch_embed.rgb.proj
+
+    want = old.weight[:, :, 0::2, 0::2] + old.weight[:, :, 0::2, 1::2]
+    want = want + old.weight[:, :, 1::2, 0::2] + old.weight[:, :, 1::2, 1::2]
+    assert torch.allclose(new.weight, want, atol=1e-6)
+    assert torch.equal(new.bias, old.bias)
+
+
+@pytest.mark.parametrize("lora_blocks", [[], [0, 1, 2]])
+def test_patch_size_8_step0_output_equals_plain_backbone_on_the_rgb_image_enlarged_2x(tiny_backbone, lora_blocks):
+    model = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, lora_blocks=lora_blocks, patch_size=8)
+    x = torch.randn(2, 3 + N_EXTRA, 64, 64)
+    enlarged_rgb = F.interpolate(x[:, :3], scale_factor=2, mode="nearest")  # every pixel repeated 2 x 2 times
+
+    with torch.no_grad():
+        want_cls, want_patch = features(tiny_backbone, enlarged_rgb)
+        got_cls, got_patch = features(model, x)
+    # Not bit-equal: the 2 x 2 sums are taken in a different order than inside the 16 px conv.
+    assert torch.allclose(got_cls, want_cls, atol=1e-4)
+    assert torch.allclose(got_patch, want_patch, atol=1e-4)
+
+
+@pytest.mark.parametrize("patch_size", [None, 16])
+def test_the_backbones_own_patch_size_leaves_the_model_as_it_was(tiny_backbone, patch_size):
+    model = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, patch_size=patch_size)
+    x = torch.randn(2, 3 + N_EXTRA, 64, 64)
+
+    assert model.patch_embed.rgb.proj.weight.shape == (384, 3, 16, 16)
+    with torch.no_grad():
+        want_cls, want_patch = features(tiny_backbone, x[:, :3])
+        got_cls, got_patch = features(model, x)
+    assert torch.equal(got_cls, want_cls)
+    assert torch.equal(got_patch, want_patch)
+
+
+@pytest.mark.parametrize("patch_size", [0, 6, 32])
+def test_a_patch_size_that_does_not_divide_the_backbones_is_rejected(tiny_backbone, patch_size):
+    with pytest.raises(ValueError, match="does not divide"):
+        build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, patch_size=patch_size)
+
+
+def test_patch_size_8_with_train_rgb_trains_and_round_trips_the_8_px_kernel(tiny_backbone):
+    torch.manual_seed(0)
+    model = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, lora_blocks=[0], train_rgb=True, patch_size=8)
+    with torch.no_grad():
+        for p in model.parameters():
+            if p.requires_grad:
+                p.add_(torch.randn_like(p) * 0.02)  # stand-in for training
+    state = trainable_state_dict(model)
+    assert {EXTRA_KERNEL, *RGB_PATCH_EMBED} <= set(state)
+    assert state["patch_embed.rgb.proj.weight"].shape == (384, 3, 8, 8)
+
+    fresh = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, lora_blocks=[0], train_rgb=True, patch_size=8)
+    load_trainable_state_dict(fresh, state)
+    x = torch.randn(2, 3 + N_EXTRA, 64, 64)
+    with torch.no_grad():
+        want_cls, want_patch = features(model, x)
+        got_cls, got_patch = features(fresh, x)
+    assert torch.equal(got_cls, want_cls)
+    assert torch.equal(got_patch, want_patch)
+
+    patch16 = build_model(copy.deepcopy(tiny_backbone), n_extra=N_EXTRA, lora_blocks=[0], train_rgb=True)
+    with pytest.raises(RuntimeError, match="size mismatch"):
+        load_trainable_state_dict(patch16, state)
 
 
 def test_only_the_adapters_are_trainable(tiny_backbone):

@@ -90,8 +90,16 @@ kernel for the extra bands. At step 0 the model equals plain DINOv3 on RGB exact
 - **What trains:** only the LoRA matrices (rank 16 on `attn.qkv` and `attn.proj`) and the extra-band kernel:
   4,718,592 values, 1.56% of ViT-L. Every DINOv3 weight stays frozen.
 - **Loss** (`finetuning/objective.py`): a moving-average teacher sees the image; the student sees it with some
-  patches masked and matches the teacher's CLS token and masked patch tokens; plus DINOv3's KoLeo regulariser
-  and an anchor that keeps RGB-only features close to plain DINOv3.
+  patches masked and matches the teacher's CLS token and masked patch tokens; plus DINOv3's KoLeo regulariser.
+  An anchor that keeps RGB-only features close to plain DINOv3 is off by default (`--anchor-weight 0`): its
+  distance is still logged. `--anchor-weight 1` trains with it.
+- `--patch-size 8` uses 8 px patches for RGB and the extra bands instead of DINOv3's 16 px, so a tile gives
+  4 times the tokens. The 8 px RGB kernel is the pretrained kernel with each 2 × 2 block of weights summed;
+  at step 0 the model then equals plain DINOv3 on the RGB tile enlarged 2× by nearest neighbour.
+  `--train-rgb` also trains the RGB patch-embedding kernel and bias.
+- `--micro-batch M` runs each batch in passes of M tiles and adds up their gradients before the one update,
+  for when the batch does not fit in memory (patch 8 with batch 16 needs about 19 GB). The update is that of
+  the whole batch, except that KoLeo compares the M tiles of a pass instead of the whole batch.
 - **Outputs** in `--out`: `checkpoint.pt` (student and teacher adapter tensors, optimiser state, step; about
   75 MB), `config.json`, and `log.jsonl` with one line per step. Every `--eval-every` steps a `holdout` line
   gives the loss on held-out regions and `extra_band_effect_*`: how much the features change when the extra

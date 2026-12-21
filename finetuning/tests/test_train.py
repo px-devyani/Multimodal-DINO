@@ -299,6 +299,146 @@ def test_holdout_check_uses_all_bands_also_with_band_dropout(train, data_dir, tm
     assert len(checks) == 2 and checks[0] == checks[1]  # no random bands dropped in the check
 
 
+# ---- patch size and the anchor weight ----
+
+
+def test_patch_size_8_trains_8_px_kernels_and_starts_at_the_reference(train, data_dir, tmp_path):
+    out = tmp_path / "run"
+    train.main(run_args(data_dir, out, "--steps", "3", "--patch-size", "8", "--train-rgb", "--eval-every", "3"))
+
+    assert json.loads((out / "config.json").read_text())["patch_size"] == 8
+    checkpoint = torch.load(out / "checkpoint.pt")
+    for part in ("student", "teacher"):
+        assert checkpoint[part]["patch_embed.rgb.proj.weight"].shape == (384, 3, 8, 8)
+        assert checkpoint[part]["patch_embed.extra.weight"].shape == (384, 9, 8, 8)
+    log = read_log(out)
+    # Step 1 is measured before any update: the student still equals the reference on the enlarged tile.
+    assert log[0]["anchor"] == pytest.approx(0.0, abs=1e-5)
+    assert log[0]["patch"] > 0  # 32 px tiles at patch 8: a 4 x 4 grid with masked patches
+    assert "holdout" in log[-1] and "anchor" in log[-1]["holdout"]  # the hold-out check runs at patch 8 too
+
+    default = tmp_path / "default"
+    train.main(run_args(data_dir, default, "--steps", "1"))
+    assert json.loads((default / "config.json").read_text())["patch_size"] is None  # the backbone's own
+    assert torch.load(default / "checkpoint.pt")["student"]["patch_embed.extra.weight"].shape == (384, 9, 16, 16)
+
+
+def test_resume_rejects_a_changed_patch_size_and_matches_an_uninterrupted_run(train, data_dir, tmp_path):
+    train.main(run_args(data_dir, tmp_path / "whole", "--steps", "4", "--patch-size", "8"))
+    out = tmp_path / "resumed"
+    train.main(run_args(data_dir, out, "--steps", "4", "--stop-at", "2", "--patch-size", "8"))
+    with pytest.raises(ValueError, match="patch_size"):
+        train.main(run_args(data_dir, out, "--steps", "4", "--resume"))
+    train.main(run_args(data_dir, out, "--steps", "4", "--resume", "--patch-size", "8"))
+
+    assert [line["step"] for line in read_log(out)] == [1, 2, 3, 4]
+    whole, resumed = torch.load(tmp_path / "whole" / "checkpoint.pt"), torch.load(out / "checkpoint.pt")
+    for part in ("student", "teacher"):
+        for name, value in whole[part].items():
+            assert torch.allclose(resumed[part][name], value, atol=1e-6), (part, name)
+
+
+def test_resume_of_a_run_from_before_patch_size_keeps_the_backbones_patch_size(train, data_dir, tmp_path):
+    out = tmp_path / "old"
+    train.main(run_args(data_dir, out, "--steps", "4", "--stop-at", "2"))
+    config = json.loads((out / "config.json").read_text())
+    del config["patch_size"]  # as the script wrote it before --patch-size existed
+    (out / "config.json").write_text(json.dumps(config))
+
+    train.main(run_args(data_dir, out, "--steps", "4", "--resume"))
+
+    assert [line["step"] for line in read_log(out)] == [1, 2, 3, 4]
+    assert torch.load(out / "checkpoint.pt")["student"]["patch_embed.extra.weight"].shape == (384, 9, 16, 16)
+    with pytest.raises(ValueError, match="patch_size"):
+        train.main(run_args(data_dir, out, "--steps", "4", "--resume", "--patch-size", "8"))
+
+
+def test_anchor_weight_defaults_to_zero_and_cannot_change_on_resume(train, data_dir, tmp_path):
+    assert train.parse_args(["--out", "x"]).anchor_weight == 0.0
+
+    out = tmp_path / "run"
+    train.main(run_args(data_dir, out, "--steps", "4", "--stop-at", "2", "--anchor-weight", "1"))
+    assert json.loads((out / "config.json").read_text())["anchor_weight"] == 1.0
+    with pytest.raises(ValueError, match="anchor_weight"):  # the default would silently drop the anchor
+        train.main(run_args(data_dir, out, "--steps", "4", "--resume"))
+    train.main(run_args(data_dir, out, "--steps", "4", "--resume", "--anchor-weight", "1"))
+    assert [line["step"] for line in read_log(out)] == [1, 2, 3, 4]
+
+
+def test_patch_size_must_be_positive(train):
+    with pytest.raises(SystemExit):
+        train.parse_args(["--out", "x", "--patch-size", "0"])
+
+
+# ---- gradient accumulation (--micro-batch) ----
+
+
+def assert_same_checkpoints(a, b, atol):
+    a, b = torch.load(a / "checkpoint.pt"), torch.load(b / "checkpoint.pt")
+    for part in ("student", "teacher"):
+        assert set(a[part]) == set(b[part])
+        for name, value in a[part].items():
+            assert torch.allclose(b[part][name], value, atol=atol), (part, name)
+
+
+def test_a_micro_batch_of_the_whole_batch_changes_nothing(train, data_dir, tmp_path):
+    assert train.parse_args(["--out", "x"]).micro_batch is None
+
+    train.main(run_args(data_dir, tmp_path / "whole", "--steps", "3"))
+    train.main(run_args(data_dir, tmp_path / "micro", "--steps", "3", "--micro-batch", "4"))  # the batch size
+
+    assert json.loads((tmp_path / "micro" / "config.json").read_text())["micro_batch"] == 4
+    assert_same_checkpoints(tmp_path / "whole", tmp_path / "micro", atol=0)
+    assert [line["loss"] for line in read_log(tmp_path / "micro")] == [line["loss"] for line in read_log(tmp_path / "whole")]
+
+
+def test_micro_batches_give_the_gradient_of_the_whole_batch_without_koleo(train, data_dir, tmp_path):
+    # KoLeo compares the tiles of one pass with each other, so it is the only part that depends on how
+    # the batch is split. Without it, two passes of 2 tiles are one update on the same 4 tiles.
+    common = ("--steps", "3", "--koleo-weight", "0", "--train-rgb")
+    train.main(run_args(data_dir, tmp_path / "whole", *common))
+    train.main(run_args(data_dir, tmp_path / "micro", *common, "--micro-batch", "2"))
+
+    whole, micro = read_log(tmp_path / "whole"), read_log(tmp_path / "micro")
+    assert [line["step"] for line in micro] == [1, 2, 3]
+    for name in ("loss", "cls", "patch", "anchor"):
+        assert micro[0][name] == pytest.approx(whole[0][name], abs=1e-5), name
+    assert_same_checkpoints(tmp_path / "whole", tmp_path / "micro", atol=1e-4)
+
+
+def test_micro_batches_that_do_not_divide_the_batch_use_every_tile(train, data_dir, tmp_path):
+    common = ("--steps", "2", "--koleo-weight", "0")
+    train.main(run_args(data_dir, tmp_path / "whole", *common))
+    train.main(run_args(data_dir, tmp_path / "micro", *common, "--micro-batch", "3"))  # passes of 3 and 1 tiles
+
+    assert_same_checkpoints(tmp_path / "whole", tmp_path / "micro", atol=1e-4)
+
+
+def test_micro_batch_resumes_exactly_and_cannot_change_on_resume(train, data_dir, tmp_path):
+    train.main(run_args(data_dir, tmp_path / "whole", "--steps", "4", "--micro-batch", "2"))
+    out = tmp_path / "resumed"
+    train.main(run_args(data_dir, out, "--steps", "4", "--stop-at", "2", "--micro-batch", "2"))
+    with pytest.raises(ValueError, match="micro_batch"):
+        train.main(run_args(data_dir, out, "--steps", "4", "--resume"))
+    train.main(run_args(data_dir, out, "--steps", "4", "--resume", "--micro-batch", "2"))
+
+    assert_same_checkpoints(tmp_path / "whole", out, atol=1e-6)
+    with pytest.raises(SystemExit):
+        train.parse_args(["--out", "x", "--micro-batch", "0"])
+
+
+def test_resume_of_a_run_from_before_micro_batch_uses_the_whole_batch(train, data_dir, tmp_path):
+    out = tmp_path / "old"
+    train.main(run_args(data_dir, out, "--steps", "4", "--stop-at", "2"))
+    config = json.loads((out / "config.json").read_text())
+    del config["micro_batch"]  # as the script wrote it before --micro-batch existed
+    (out / "config.json").write_text(json.dumps(config))
+
+    train.main(run_args(data_dir, out, "--steps", "4", "--resume"))
+
+    assert [line["step"] for line in read_log(out)] == [1, 2, 3, 4]
+
+
 def tracked_args(data_dir, out, uri, *extra):
     return run_args(data_dir, out, "--mlflow-experiment", "exp", "--mlflow-uri", uri, *extra)
 
@@ -320,7 +460,7 @@ def test_tracked_run_logs_settings_and_every_step_to_mlflow(train, data_dir, tmp
     assert run.info.run_name == "run" and run.info.status == "FINISHED"  # the name defaults to the --out folder
     config = json.loads((out / "config.json").read_text())
     assert run.data.params == {name: str(value) for name, value in config.items()}
-    assert run.data.params["steps"] == "3" and run.data.params["anchor_weight"] == "1.0"
+    assert run.data.params["steps"] == "3" and run.data.params["anchor_weight"] == "0.0"
     assert run.data.tags["out"] == str(out)
     assert [f.path for f in client.list_artifacts(run.info.run_id)] == ["config.json"]
 

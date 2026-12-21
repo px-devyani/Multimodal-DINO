@@ -5,6 +5,8 @@ Only the extra-band kernel and the LoRA matrices train; every original weight st
 train_rgb=True, which also trains the original RGB patch-embedding kernel and bias.
 """
 
+import torch
+import torch.nn.functional as F
 from torch import Tensor, nn
 
 from finetuning.lora import ATTN_TARGETS, add_lora
@@ -40,6 +42,30 @@ def _is_adapter(name: str) -> bool:
     return name == EXTRA_KERNEL or ".lora_a." in name or ".lora_b." in name
 
 
+def set_patch_size(backbone: nn.Module, patch_size: int) -> None:
+    """Give the backbone's RGB patch embedding a smaller patch size, in place.
+
+    Each weight of the new kernel is the sum of a k x k block of the old one (k = old size / new size);
+    the bias is copied. The backbone then gives, on an image, what it gave before on that image
+    enlarged k times by nearest neighbour: each pixel there is repeated k x k times, so the k x k old
+    weights it met act as their sum.
+    """
+    embed = backbone.patch_embed
+    old = embed.proj
+    size = old.kernel_size[0]
+    if old.kernel_size != (size, size) or patch_size < 1 or size % patch_size:
+        raise ValueError(f"Patch size {patch_size} does not divide the backbone's patch size {old.kernel_size}")
+    k = size // patch_size
+    new = nn.Conv2d(old.in_channels, old.out_channels, patch_size, patch_size)
+    new.to(old.weight.device, old.weight.dtype)
+    with torch.no_grad():
+        new.weight.copy_(F.avg_pool2d(old.weight, k) * k * k)  # mean of a block * its size = its sum
+        new.bias.copy_(old.bias)
+    embed.proj = new
+    embed.patch_size = (patch_size, patch_size)
+    backbone.patch_size = patch_size  # the backbone reads its own copy
+
+
 def build_model(
     backbone: nn.Module,
     n_extra: int = 9,
@@ -48,6 +74,7 @@ def build_model(
     targets=ATTN_TARGETS,
     lora_blocks=None,
     train_rgb: bool = False,
+    patch_size: int | None = None,
 ) -> nn.Module:
     """Add the extra-band patch embedding and LoRA to a loaded backbone, in place, and return it.
 
@@ -55,7 +82,11 @@ def build_model(
     (then the extra-band kernel is the only trainable tensor).
     train_rgb: also train the original RGB patch-embedding kernel and bias. They start from DINOv3's
     values, so the output at step 0 is the same either way.
+    patch_size: patch size of the RGB and the extra-band embedding; None keeps the backbone's. With a
+    smaller one (set_patch_size) the output at step 0 is the plain backbone's on the enlarged RGB image.
     """
+    if patch_size is not None and patch_size != backbone.patch_size:
+        set_patch_size(backbone, patch_size)
     backbone.patch_embed = ZeroInitExtraBands(backbone.patch_embed, n_extra)
     add_lora(backbone, rank, alpha, targets, lora_blocks)
     for name, param in backbone.named_parameters():
