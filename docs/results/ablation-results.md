@@ -3,7 +3,8 @@
 - **Date:** 2026-12-18
 - **Plan:** [multispectral-gain-diagnosis-ablations.md](../plans/multispectral-gain-diagnosis-ablations.md), Phase 5
 - **Status:** in progress. Two of the eleven planned runs are here: A0 (the existing run) and A9 (no anchor
-  loss). The other runs have not been trained.
+  loss). The other runs have not been trained. One extra run outside the plan, P8 (patch size 8 and trainable
+  RGB patch embedding), was added on 2026-12-21.
 
 ## Result so far
 
@@ -20,6 +21,64 @@ finetuned model that beats the original weights on a linear probe (m-so2sat, +2.
 
 This is one training seed per run and test sets of about 1,000 tiles, so differences under about 1.5 points
 are within noise. Only the m-so2sat change is clearly larger than that.
+
+## Extra run P8: patch size 8 and trainable RGB patch embedding, no anchor (2026-12-21)
+
+Not one of the eleven planned runs. Plan:
+[finetuning-patch8-rgb-unfrozen-noanchor.md](../plans/finetuning-patch8-rgb-unfrozen-noanchor.md).
+
+**P8 is not better than A9, and on m-so2sat and m-bigearthnet it is worse.**
+
+- **m-eurosat:** no difference (kNN +0.3, linear +0.2 against A9; within noise).
+- **m-so2sat:** kNN 5.0 points below A9 and 3.6 below the original weights; linear probe 1.9 below A9 and
+  0.7 above the original weights (within the seed spread).
+- **m-bigearthnet:** below A9 on all four numbers (1.1 to 3.2 points) and below the original weights on three
+  (linear mAP −3.8).
+
+P8 differs from A9 in three ways at once, so the cause cannot be read from this run:
+
+1. Patch size 8 for RGB and the extra bands (A9: 16). The 8 px RGB kernel starts as the pretrained kernel
+   with each 2 × 2 block summed, so at step 0 the model equals plain DINOv3 on the tile enlarged 2× by nearest
+   neighbour. It was trained on 128 px tiles (16 × 16 tokens) and evaluated at 224 px (28 × 28 tokens).
+2. The RGB patch-embedding kernel and bias train (A9: frozen).
+3. Each batch of 16 ran in four passes of 4 tiles with the gradients added (`--micro-batch 4`), because one
+   pass does not fit in 16 GB. The tiles, masks and update per step are as for one pass, except that KoLeo
+   (weight 0.1) compares 4 tiles, not 16.
+
+Everything else is as A9. Folder `weights/finetuned/lora3-rgbtrain-patch8-nodrop-noanchor`, 1,082,368 trainable
+values. Hold-out at step 2000, A9 → P8 (the token grids differ, so not like for like): CLS loss 0.037 → 0.034,
+patch loss 0.167 → 0.164, KoLeo 0.103 → 0.052, anchor distance 0.247 → 0.276, effect of the extra bands on the
+teacher's features 0.489 → 0.153. The extra bands change P8's features about a third as much as A9's; why was
+not investigated.
+
+| Task | Method | Metric | Baseline | A0: anchor 1.0 | A9: anchor 0 | P8 | P8 − baseline | P8 − A9 |
+|---|---|---|---|---|---|---|---|---|
+| m-eurosat | kNN | accuracy | 87.40 | 88.40 | 88.50 | 88.80 | +1.40 | +0.30 |
+| m-eurosat | linear | accuracy | 95.23 ± 0.21 | 95.07 ± 0.35 | 95.10 ± 0.30 | 95.27 ± 0.25 | +0.03 | +0.17 |
+| m-so2sat | kNN | accuracy | 46.15 | 41.89 | 47.57 | 42.60 | −3.55 | −4.97 |
+| m-so2sat | linear | accuracy | 55.10 ± 0.81 | 54.73 ± 0.41 | 57.61 ± 0.70 | 55.75 ± 0.94 | +0.65 | −1.86 |
+| m-bigearthnet | kNN | micro-F1 | 64.32 | 62.63 | 63.98 | 62.57 | −1.75 | −1.41 |
+| m-bigearthnet | kNN | mAP | 63.48 | 66.11 | 66.92 | 63.68 | +0.20 | −3.24 |
+| m-bigearthnet | linear | micro-F1 | 64.65 ± 0.18 | 63.39 ± 0.22 | 63.99 ± 0.08 | 62.92 ± 0.41 | −1.73 | −1.07 |
+| m-bigearthnet | linear | mAP | 68.85 ± 0.22 | 66.37 ± 0.10 | 67.15 ± 0.01 | 65.01 ± 0.20 | −3.84 | −2.14 |
+
+Same probes, seeds and protocol as the table below; the baseline, A0 and A9 numbers are the ones already
+reported, not re-run.
+
+Limits specific to P8:
+
+- One training seed, as for the other runs; differences under about 1.5 points are within noise.
+- The m-bigearthnet linear probe picks learning rate 1.0, the top of the grid, on all three seeds; a wider
+  grid was not tried.
+- The baseline and A9 see 196 tokens per tile at evaluation, P8 sees 784. P8 at a smaller evaluation size
+  (112 px gives the 196 tokens) was not run.
+- The Mac slept for about 36 minutes during training (steps 1190 to 1200); the process continued by itself.
+
+Reproduce: the training command is in the plan; evaluation is the block under "Reproduce" below with
+`--adapter weights/finetuned/lora3-rgbtrain-patch8-nodrop-noanchor` and
+`TAG=lora3-rgbtrain-patch8-nodrop-noanchor-teacher-step2000`. Extraction took 13 minutes for m-eurosat, 126 for
+m-so2sat and 78 for m-bigearthnet on MPS. Logs: `results/logs/train-lora3-rgbtrain-patch8-nodrop-noanchor.log`
+and `results/logs/<task>-patch8.log`.
 
 ## Runs
 

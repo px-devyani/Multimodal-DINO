@@ -194,3 +194,7 @@ None. Answered on 2026-12-20:
   0.034 (0.037), patch 0.164 (0.167), KoLeo 0.052 (0.103), anchor distance 0.276 (0.247), effect of the extra
   bands on the teacher 0.153 (0.489). The extra bands change the teacher's features about a third as much as
   in A9; not investigated. Not done: GEO-Bench evaluation, commit.
+- **Evaluation, 2026-12-21 (follow-up, asked in chat): done.** Teacher at step 2000 on m-eurosat, m-so2sat
+  and m-bigearthnet, as A9. Result in [ablation-results.md](../results/ablation-results.md), section "Extra
+  run P8": equal to A9 on m-eurosat, below A9 on m-so2sat (kNN −5.0, linear −1.9) and on all four
+  m-bigearthnet numbers (−1.1 to −3.2). No code changed. Not committed.
