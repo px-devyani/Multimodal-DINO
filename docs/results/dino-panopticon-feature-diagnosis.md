@@ -179,9 +179,22 @@ By micro-F1 the bands look more useful in the m-bigearthnet fusion than by mAP: 
 
 ### The four comparisons, ridge probe
 
-Difference in points with 95% paired bootstrap interval. Bold: the interval excludes 0.
+Each comparison subtracts the score of setup A from the score of setup B. "+" joins the features of two models.
 
-| Comparison | Split | m-eurosat | m-brick-kiln | m-so2sat | m-bigearthnet | benv2 |
+| Comparison | Setup A | Setup B | What changes from A to B | Question |
+|---|---|---|---|---|
+| Extra bands, Panopticon alone | Panopticon on RGB | Panopticon on all bands | Only the bands; DINOv3 is not used | Do the extra bands help Panopticon itself? |
+| Second model, same bands | DINOv3 | DINOv3 + Panopticon on RGB | Only the second model; nothing sees an extra band | Does a second model help without new bands? |
+| Extra bands in the fusion | DINOv3 + Panopticon on RGB | DINOv3 + Panopticon on all bands | Only the bands Panopticon sees | Do the extra bands still help once both models are there? |
+| RGB for Panopticon in the fusion | DINOv3 + Panopticon on non-RGB | DINOv3 + Panopticon on all bands | Only whether Panopticon also sees RGB | Can Panopticon leave RGB to DINOv3? |
+
+**How to read a cell:** B − A in points of accuracy (mAP for the last two tasks); plus means B is better. In brackets, the
+95% interval over 1,000 random redraws of the evaluation tiles. Bold: the interval excludes 0. Findings are picked on
+valid and confirmed on test, so trust an effect most when both are bold with the same sign.
+
+*Example:* m-so2sat, extra bands in the fusion, test: 64.8 (B) − 58.3 (A) = +6.5.
+
+| Comparison (B − A) | Split | m-eurosat | m-brick-kiln | m-so2sat | m-bigearthnet | benv2 |
 |---|---|---|---|---|---|---|
 | Extra bands, Panopticon alone: all − RGB | valid | **+1.2 [+0.3, +2.2]** | +0.1 [−0.7, +0.9] | **+3.5 [+0.6, +6.4]** | +0.8 [−0.2, +1.7] | **+1.3 [+0.4, +2.1]** |
 | | test | **+1.1 [+0.2, +2.1]** | +0.4 [−0.5, +1.5] | **+4.2 [+1.4, +6.8]** | **+1.3 [+0.3, +2.3]** | **+1.4 [+0.3, +2.9]** |
@@ -191,6 +204,15 @@ Difference in points with 95% paired bootstrap interval. Bold: the interval excl
 | | test | −0.4 [−1.3, +0.6] | **−1.0 [−1.7, −0.3]** | **+6.5 [+4.1, +9.0]** | +0.6 [−0.1, +1.3] | +0.7 [−0.8, +2.1] |
 | RGB for Panopticon in the fusion: (DINOv3 + all) − (DINOv3 + non-RGB) | valid | −0.7 [−1.6, +0.1] | **−0.5 [−1.0, −0.1]** | **+4.0 [+1.7, +6.4]** | +0.5 [−0.1, +1.3] | **+0.5 [+0.2, +0.8]** |
 | | test | +0.2 [−0.7, +1.2] | −0.7 [−1.4, +0.0] | **+3.4 [+0.7, +6.2]** | −0.0 [−0.6, +0.6] | **+0.6 [+0.0, +1.4]** |
+
+**From DINOv3 alone to the full fusion in two steps.** The full fusion changes two things at once, the model and the bands.
+Adding them one after the other separates their shares (valid / test, points; bold as above):
+
+| Step | m-eurosat | m-brick-kiln | m-so2sat | m-bigearthnet | benv2 |
+|---|---|---|---|---|---|
+| 1. Add Panopticon on RGB: a second model, no new bands | **+1.7** / +0.6 | +0.4 / **+0.9** | **+2.7** / +0.6 | **+2.2** / **+2.1** | **+1.3** / **+1.6** |
+| 2. Give Panopticon the other bands too: new bands, same models | **−1.1** / −0.4 | −0.1 / **−1.0** | **+5.0** / **+6.5** | +0.6 / +0.6 | +0.3 / +0.7 |
+| **Total:** (DINOv3 + all) − DINOv3 | +0.6 / +0.2 | +0.3 / −0.1 | **+7.7** / **+7.1** | **+2.8** / **+2.8** | **+1.6** / **+2.3** |
 
 Same model question without fusion, Panopticon RGB − DINOv3: m-eurosat +0.2 / −0.2, m-brick-kiln −0.5 / −0.9,
 m-so2sat **+4.5** / +1.7, m-bigearthnet **−1.3** / **−2.0**, benv2 **−2.0** / −0.5.
