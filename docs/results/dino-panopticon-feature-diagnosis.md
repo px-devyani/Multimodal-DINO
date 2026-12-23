@@ -2,8 +2,8 @@
 
 - **Date:** 2026-12-23
 - **Plan:** [dino-panopticon-feature-diagnosis.md](../plans/dino-panopticon-feature-diagnosis.md)
-- **Status:** Phases 1 and 2 of 6 done (overlap, per-class use, band controls; classification). Content probes,
-  perturbations and segmentation are still to come.
+- **Status:** Phases 1, 2, 5 and 6 of 6 done (classification: overlap, per-class use, band controls; segmentation).
+  Content probes and perturbations (Phases 3 and 4) are postponed. **Summary for fusion: last section.**
 
 ## Phase 1: overlap and per-class use
 
@@ -257,3 +257,152 @@ F=features/gpu-fullprecision/m-so2sat; D=$F/dinov3_vitl16-dinov3_vitl16_pretrain
 python benchmarking/scripts/diagnose_features.py --task m-so2sat --names dino+rgb dino+all \
     --features-a $D $F/panopticon_vitb14-rgb --features-b $D $F/panopticon_vitb14-allbands
 ```
+
+---
+
+## Phases 5 and 6: segmentation
+
+One task, m-SA-crop-type: 9 crop classes in the Western Cape, 1,494 / 250 / 264 places in train / valid / test, on up to
+5 dates each. m-cashew-plant was dropped, see [geobench-s2-bands.md](../research/geobench-s2-bands.md).
+
+### Result
+
+1. **DINOv3 beats Panopticon here,** by 1.9 mIoU points on valid and 2.5 on test, although it sees only RGB. On
+   m-so2sat classification it was the other way round.
+2. **Joining helps clearly:** +2.3 / +2.5 points over DINOv3, +4.2 / +5.0 over Panopticon (valid / test).
+3. **The gain over DINOv3 comes mostly from the extra bands.** Panopticon on RGB adds +0.7 / +0.5, with intervals that
+   include 0; the extra bands add another +1.6 / +2.0. This is H3, and clearer than in classification.
+4. **Panopticon does not need RGB next to DINOv3.** Leaving it out changes the joined score by +0.3 / −0.1.
+5. **DINOv3's lead is not about edges.** It is no larger near boundaries than inside fields, on either split. So this
+   does not support H1 (DINOv3 carries more spatial structure). The maps show whole fields given the wrong crop, not
+   ragged edges.
+6. **Panopticon's tokens hold more about near and shortwave infrared,** because of its bands: with RGB only it holds
+   less than DINOv3. This is H2 with its cause.
+
+### mIoU (%, valid / test)
+
+| Features | All pixels | Boundary | Interior | Accuracy |
+|---|---|---|---|---|
+| DINOv3 | 35.1 / 31.9 | 29.4 / 26.0 | 37.9 / 34.6 | 53.3 / 50.5 |
+| Panopticon | 33.2 / 29.5 | 27.4 / 24.8 | 35.9 / 31.5 | 50.6 / 47.9 |
+| Panopticon RGB | 31.7 / 28.0 | 26.4 / 23.6 | 34.2 / 30.0 | 49.6 / 46.2 |
+| Panopticon non-RGB | 32.9 / 29.2 | 27.6 / 24.4 | 35.2 / 31.3 | 50.5 / 47.9 |
+| DINOv3 + Panopticon | 37.4 / 34.5 | 30.8 / 28.1 | 40.5 / 37.4 | 54.9 / 52.6 |
+| DINOv3 + Panopticon RGB | 35.8 / 32.5 | 29.7 / 26.8 | 38.8 / 35.1 | 53.9 / 50.7 |
+| DINOv3 + Panopticon non-RGB | 37.7 / 34.4 | 31.1 / 28.0 | 40.9 / 37.3 | 55.4 / 52.6 |
+
+Boundary: within 3 pixels (30 m) of another class or of unlabelled ground, 29% of the pixels on valid. The three seeds
+differ by at most 0.1 point.
+
+### Differences (points of mIoU, 95% interval over places)
+
+| Difference | valid | test |
+|---|---|---|
+| Panopticon − DINOv3 | **−1.9 [−3.4, −0.5]** | **−2.5 [−3.8, −1.2]** |
+| Panopticon RGB − DINOv3 | **−3.4 [−4.7, −2.2]** | **−3.9 [−5.2, −2.7]** |
+| Panopticon − Panopticon RGB | **+1.5 [+0.5, +2.5]** | **+1.5 [+0.7, +2.2]** |
+| Joined − DINOv3 | **+2.3 [+1.4, +3.1]** | **+2.5 [+1.9, +3.3]** |
+| Joined − Panopticon | **+4.2 [+3.3, +5.2]** | **+5.0 [+4.0, +6.1]** |
+| Joined, Panopticon RGB − DINOv3 | +0.7 [−0.1, +1.4] | +0.5 [−0.0, +1.2] |
+| Joined − joined with Panopticon RGB | **+1.6 [+0.8, +2.4]** | **+2.0 [+1.3, +2.7]** |
+| Joined with Panopticon non-RGB − joined | +0.3 [−0.3, +1.0] | −0.1 [−0.6, +0.4] |
+
+Bold: the interval excludes 0. "Joined" is DINOv3 + Panopticon on all bands.
+
+**By size of the area:** areas smaller than one patch (2.56 ha) are hard for every model (15 to 19% mIoU) and joining
+does not clearly help them (+0.2 / +0.8, intervals include 0). They are under 2% of the pixels.
+
+### Classes (IoU, valid / test)
+
+| Class | DINOv3 | Panopticon | Joined | Better alone | Joined better than DINOv3 |
+|---|---|---|---|---|---|
+| Lucerne/medics | 30.8 / 28.1 | 28.3 / 26.0 | 33.6 / 31.6 | | yes |
+| Planted pastures | 38.6 / 32.6 | 33.5 / 27.8 | 39.8 / 33.3 | DINOv3 | |
+| Fallow | 24.2 / 28.1 | 26.1 / 25.0 | 27.5 / 29.2 | | yes |
+| Wine grapes | 70.6 / 62.5 | 66.5 / 53.9 | 72.6 / 66.0 | DINOv3 | yes |
+| Weeds | 26.6 / 21.5 | 24.2 / 18.8 | 27.4 / 22.0 | | |
+| Small grain grazing | 17.4 / 16.8 | 13.8 / 14.3 | 18.9 / 18.7 | DINOv3 | |
+| Wheat | 49.5 / 50.4 | 47.0 / 49.6 | 51.2 / 53.9 | DINOv3 | yes |
+| Canola | 8.0 / 8.8 | 13.0 / 10.3 | 15.3 / 13.7 | Panopticon | yes |
+| Rooibos | 50.7 / 38.5 | 46.7 / 39.4 | 50.4 / 41.6 | | |
+
+"Better": the valid interval excludes 0 and test has the same sign. Nine classes were tested. Only planted pastures and
+wine grapes also have a test interval that excludes 0; canola, wheat and small grain grazing are weaker evidence.
+
+### Pixels each model gets right (%, valid / test)
+
+| Right | Share of pixels | Of these, joined is right |
+|---|---|---|
+| both | 41.0 / 37.4 | 97.9 / 97.8 |
+| only DINOv3 | 12.3 / 13.1 | 58.0 / 63.0 |
+| only Panopticon | 9.6 / 10.5 | 57.5 / 54.6 |
+| neither | 37.0 / 39.0 | 5.6 / 5.3 |
+
+At least one model is right on 62.9 / 61.0% of the pixels, the joined head on 54.9 / 52.6%. That gap of about 8 points
+is an upper bound for choosing between the two, not a target: some of it is luck and cannot be predicted.
+
+### What a token says about its patch
+
+R² of a linear fit from a token to the patch's mean reflectance, valid / test.
+
+| Target | DINOv3 | Panopticon RGB | Panopticon | Joined |
+|---|---|---|---|---|
+| Red (B4) | 0.95 / 0.95 | 0.95 / 0.94 | 0.94 / 0.94 | 0.97 / 0.97 |
+| Red edge (B6) | 0.86 / 0.84 | 0.82 / 0.81 | 0.92 / 0.92 | 0.95 / 0.94 |
+| Near infrared (B8) | 0.83 / 0.81 | 0.77 / 0.75 | 0.92 / 0.91 | 0.94 / 0.93 |
+| Shortwave infrared (B11) | 0.87 / 0.87 | 0.85 / 0.84 | 0.93 / 0.92 | 0.95 / 0.95 |
+| NDVI, greenness | 0.88 / 0.87 | 0.82 / 0.80 | 0.90 / 0.89 | 0.94 / 0.93 |
+| NDMI, moisture | 0.77 / 0.78 | 0.70 / 0.70 | 0.88 / 0.88 | 0.90 / 0.90 |
+
+For the bands from red edge B6 on and for both indices, the differences between Panopticon and DINOv3 exclude 0 on both
+splits.
+
+### Maps
+
+![Predictions, who is right, and token colours for six valid tiles](dino-panopticon-segmentation-maps.png)
+
+Six valid tiles picked by rule, not by eye: the first tile of each place that is at least half labelled, evenly spaced.
+White is unlabelled. Token colours are the first three principal components of each model, so colours cannot be compared
+between the two models.
+
+### How to read this
+
+- **Not only the bands differ.** DINOv3 here is a larger model (ViT-L, 1,024 numbers per token) than Panopticon (ViT-B,
+  768) and sees the tile at 256 px instead of 224. Its lead over Panopticon RGB could come from any of these.
+- **One dataset,** crops in one region. Whether it holds for other segmentation tasks is not tested.
+- **Not comparable with published m-SA-crop-type scores:** label 0 ("No Data") is ignored and the head is linear.
+- The scale of the stored values (reflectance × 255) is inferred, and matters only for DINOv3's input.
+- The head is trained on plain pixel counts, so rare classes such as canola score low for every model.
+
+### Method
+
+- Tokens: 16 × 16 per tile for both models, frozen. Linear layer on z-scored tokens, scores upsampled to 256 px,
+  cross-entropy over labelled pixels, 20 epochs, seeds 0, 1, 2 (order of the tiles).
+- Learning rate and weight decay picked per feature set on 20% of the train places. Checked beyond the grid for DINOv3,
+  Panopticon and joined: stronger weight decay (5 and 20) lowers the holdout score of all three.
+- Intervals: 1,000 resamples of whole places, because tiles of one place show the same fields on other dates.
+
+### Reproduce
+
+```bash
+python benchmarking/scripts/diagnose_segmentation.py --features dino --weights weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
+python benchmarking/scripts/diagnose_segmentation.py --features all     # also: rgb, nonrgb
+python benchmarking/scripts/diagnose_segmentation.py --diagnose         # 11 minutes on an RTX PRO 6000
+```
+
+All tables, with every size group and class interval: `results/segmentation/m-SA-crop-type.{json,md}` (not in git).
+
+---
+
+## What this suggests for fusion
+
+| Finding | Evidence | Suggestion |
+|---|---|---|
+| Panopticon's useful addition is mostly the extra bands when DINOv3 is strong | Segmentation: RGB-only Panopticon adds nothing clear, extra bands +1.6 / +2.0 | Give Panopticon at least the non-RGB bands |
+| Whether Panopticon also needs RGB depends on the task | No loss without RGB on m-SA-crop-type and m-bigearthnet, about 3 points on m-so2sat | Keep all bands as the default |
+| Which model is stronger changes with the task | DINOv3 on m-SA-crop-type, Panopticon on m-so2sat, equal on BigEarthNet | Do not fix one model as the main one; let weights be learned |
+| Each model is right where the other fails, and joining recovers a bit more than half of that | Segmentation: 22 to 24% of pixels, joined right on 55 to 63% of them | A learned, position-wise weighting is worth testing against plain joining |
+| The errors are the wrong crop for a whole field, not bad edges | DINOv3's lead is not larger at boundaries; maps | Fusing at patch level is a reasonable start; a finer grid is a separate question |
+
+Plain joining with z-scoring is the baseline any fusion has to beat: 37.4 / 34.5 mIoU here. Not known yet: what spatial
+content each model holds (Phase 3) and how each reacts to blur, shuffling and changed bands (Phase 4).

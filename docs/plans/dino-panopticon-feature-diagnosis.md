@@ -4,7 +4,7 @@
 - **Research:** [dino-rgb-plus-geofm-feature-fusion.md](../research/dino-rgb-plus-geofm-feature-fusion.md),
   [spectral-content-probe.md](../research/spectral-content-probe.md)
 - **Builds on:** [panopticon-dinov3-fusion.md](../results/panopticon-dinov3-fusion.md)
-- **Status:** In progress (approved 2026-12-23; Phases 1 and 2 done)
+- **Status:** In progress (approved 2026-12-23; Phases 1, 2, 5 and 6 done; 3 and 4 postponed)
 
 ## Goal
 For DINOv3 (RGB) and Panopticon, answer with numbers, for classification and for segmentation:
@@ -129,26 +129,31 @@ encoded); sparse autoencoders (more work, and need far more tokens than we cache
   segmentation phases go ahead only if you still want them.
 
 ### Phase 5: Segmentation data and patch tokens
-- [ ] **Needs your OK first:** download `m-cashew-plant.zip` (1.3 GB) and `m-SA-crop-type.zip` (1.4 GB) from the
+*Changed on 2026-12-23 after checking the files, approved:* only m-SA-crop-type is used. In m-cashew-plant both test places
+are fully covered by training tiles, so a score there measures memory. Label 0 ("No Data", half the pixels) is ignored,
+stored values are read as reflectance × 255, and uncertainty is computed over places, because a place appears on up to
+5 dates. Details: [geobench-s2-bands.md](../research/geobench-s2-bands.md).
+
+- [x] **Needs your OK first:** download `m-cashew-plant.zip` (1.3 GB) and `m-SA-crop-type.zip` (1.4 GB) from the
   Hugging Face dataset `recursix/geo-bench-1.0`, with the existing `download_task.py`.
-- [ ] Before coding: check splits, tile size, band order and value scale, label values and no-data label on the
+- [x] Before coding: check splits, tile size, band order and value scale, label values and no-data label on the
   real files, and record them in `docs/research/geobench-s2-bands.md`. Two classification tasks store wrong band
   names, so names are not trusted. If the files do not fit this plan, stop and update it.
-- [ ] Tests first (`test_segmentation.py`): image and mask stay aligned; the no-data label is ignored; both
+- [x] Tests first (`test_segmentation.py`): image and mask stay aligned; the no-data label is ignored; both
   models give a 16×16 grid; token order is row by row; IoU matches a hand-computed case.
-- [ ] Changes: `segmentation.py` with its own band layouts, so `S2_LAYOUTS` and the classification code stay
-  untouched. Tokens cached as float16.
-- [ ] Verify: full suite. Extract both tasks for DINOv3 and the three Panopticon variants.
+- [x] Changes: `segmentation.py` with its own band layouts, so `S2_LAYOUTS` and the classification code stay
+  untouched. Tokens cached as float16 by the first part of `diagnose_segmentation.py`.
+- [x] Verify: full suite. Extract m-SA-crop-type for DINOv3 and the three Panopticon variants.
 
 ### Phase 6: Segmentation diagnosis
-- [ ] Tests first: the boundary band of a two-region mask has the expected pixels; boundary and interior
-  together cover all valid pixels; the bootstrap resamples whole tiles, not pixels.
-- [ ] Changes: linear head on patch tokens, upsampled to the mask; `diagnose_segmentation.py` reports, for each
+- [x] Tests first: the boundary band of a two-region mask has the expected pixels; boundary and interior
+  together cover all valid pixels; the bootstrap resamples whole places, not tiles or pixels.
+- [x] Changes: linear head on patch tokens, upsampled to the mask; `diagnose_segmentation.py` reports, for each
   model and joined: mIoU, IoU per class, boundary and interior IoU, score by object size, error overlap per
   pixel, and per-patch spectral R². Maps: PCA of the tokens and "only DINOv3 right / only Panopticon right" for
   a few `valid` tiles, picked by a fixed rule and not by hand.
-- [ ] Verify: full suite. Run both tasks, seeds 0, 1, 2.
-- [ ] Results document: segmentation tables, and the final table *finding → evidence → what it suggests for
+- [x] Verify: full suite. Run m-SA-crop-type, seeds 0, 1, 2.
+- [x] Results document: segmentation tables, and the final table *finding → evidence → what it suggests for
   fusion*. README notes.
 
 ## Compute and disk
@@ -177,7 +182,7 @@ variant together; 663 GB are free.
   could still partly reflect that.
 - **Perturbed images are unnatural.** A drop shows reliance in that setting. Compare drops between models, not
   their absolute size.
-- **Small evaluation sets.** m-so2sat has 58 test tiles per class, and m-cashew-plant 50 test tiles in all.
+- **Small evaluation sets.** m-so2sat has 58 test tiles per class. Segmentation rests on one dataset: crops in one region.
   Only differences whose interval excludes 0 are reported as findings.
 - **Regression in the classification path.** Phase 2 edits code behind published numbers; the unchanged-default
   test covers it.
@@ -206,3 +211,17 @@ variant together; 663 GB are free.
     two fusions get an interval.
   - DINOv3 and all-band Panopticon were extracted again, so that every feature set has the same machine and settings.
   - Open for Phase 3 or later: DINOv3's RGB is clipped at reflectance 0.286 and Panopticon's is not.
+- **Phase 5 (2026-12-23): done**, before Phases 3 and 4, which are postponed. Changed after checking the files: see the
+  note at the top of Phase 5.
+  - Tests: 320 passed, 2 skipped, 0 failed (baseline 309 passed, 2 skipped; 11 new).
+  - Tokens of all 5,000 tiles for the four feature sets are on gpu-box only, in `features/segmentation/m-SA-crop-type/`
+    (8 GB). Extraction took about 3 minutes.
+  - Check on the real tokens, 300 `valid` tiles: a linear fit predicts the mean red value of a token's own patch with R²
+    0.92 to 0.94 for all four sets, and 0.42 to 0.45 when the grid is transposed or flipped. So the token order is right.
+  - `diagnose_segmentation.py` holds only the extraction so far; the diagnosis itself is Phase 6.
+- **Phase 6 (2026-12-23): done.** DINOv3 beats Panopticon on m-SA-crop-type, joining adds 2.3 / 2.5 mIoU points over
+  DINOv3, mostly from the extra bands. DINOv3's lead is not larger at boundaries, so H1 is not supported here.
+  - Tests: 330 passed, 2 skipped, 0 failed (baseline 320 passed, 2 skipped; 10 new).
+  - The first grid had DINOv3's learning rate at its end; it was moved up before the reported run.
+  - Score by object size is the mIoU over the pixels of areas of that size, an area being connected pixels of one class.
+  - The map figure is copied to `docs/results/dino-panopticon-segmentation-maps.png`, since `results/` is not in git.

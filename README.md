@@ -73,6 +73,10 @@ This writes `results/<task>/<features>.json` (full sweeps) and appends to `resul
 `--standardise` z-scores every feature dimension on the train split first. Results of DINOv3 + Panopticon:
 [docs/results/panopticon-dinov3-fusion.md](docs/results/panopticon-dinov3-fusion.md).
 
+What each model contributes, for classification (`diagnose_features.py`) and for Sentinel-2 crop segmentation with a
+linear head on patch tokens (`diagnose_segmentation.py`, m-SA-crop-type):
+[docs/results/dino-panopticon-feature-diagnosis.md](docs/results/dino-panopticon-feature-diagnosis.md).
+
 ## Finetuning data: MMEarth100k
 ```bash
 .venv/bin/python finetuning/scripts/download_mmearth.py                      # 48 GB -> data/mmearth/data_100k_v001/
