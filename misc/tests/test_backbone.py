@@ -1,7 +1,7 @@
 import pytest
 import torch
 
-from misc.backbone import DEFAULT_DINOV3_REPO, extract, load_backbone
+from misc.backbone import DEFAULT_DINOV3_REPO, default_device, extract, load_backbone
 
 
 def test_default_repo_is_vendored_copy():
@@ -42,3 +42,27 @@ def test_vitl_weights_file_without_hash_in_name_raises_clear_error(tmp_path):
     renamed.write_bytes(b"")
     with pytest.raises(ValueError, match="original file name"):
         load_backbone("dinov3_vitl16", weights=str(renamed))
+
+
+@pytest.mark.parametrize("cuda, mps, expected", [
+    (True, True, "cuda"), (True, False, "cuda"), (False, True, "mps"), (False, False, "cpu"),
+])
+def test_default_device_prefers_cuda_then_mps_then_cpu(monkeypatch, cuda, mps, expected):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: mps)
+
+    assert default_device() == expected
+
+
+@pytest.mark.parametrize("name, required", [
+    ("extract_features", ["--task", "m-eurosat"]),
+    ("spectral_probe", ["--weights", "w.pth", "--adapter", "run"]),
+])
+def test_scripts_use_the_default_device_unless_told_otherwise(monkeypatch, name, required):
+    from benchmarking.tests.test_probes import load_script
+
+    script = load_script(name)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+
+    assert script.parse_args(required).device == "cuda"
+    assert script.parse_args([*required, "--device", "cpu"]).device == "cpu"
