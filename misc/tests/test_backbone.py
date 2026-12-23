@@ -66,3 +66,23 @@ def test_scripts_use_the_default_device_unless_told_otherwise(monkeypatch, name,
 
     assert script.parse_args(required).device == "cuda"
     assert script.parse_args([*required, "--device", "cpu"]).device == "cpu"
+
+
+@pytest.mark.parametrize("name, required", [
+    ("extract_features", ["--task", "m-eurosat"]),
+    ("spectral_probe", ["--weights", "w.pth", "--adapter", "run"]),
+])
+def test_scripts_turn_off_reduced_precision_convolutions(monkeypatch, name, required):
+    from benchmarking.tests.test_probes import load_script
+
+    def stop(*args, **kwargs):
+        raise SystemExit("far enough")
+
+    script = load_script(name)
+    monkeypatch.setattr(script, "find_task", stop)
+    monkeypatch.setattr(torch.backends.cudnn, "allow_tf32", True)  # PyTorch's default; restored after the test
+
+    with pytest.raises(SystemExit, match="far enough"):
+        script.main(required)
+
+    assert not torch.backends.cudnn.allow_tf32

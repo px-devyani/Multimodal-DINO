@@ -20,6 +20,15 @@ def default_device() -> str:
     return "mps" if torch.backends.mps.is_available() else "cpu"
 
 
+def use_full_precision_convolutions() -> None:
+    """Make features from an NVIDIA GPU match those from the CPU and the Apple GPU.
+
+    PyTorch lets CUDA convolutions round to TF32 by default. The error starts in the patch embedding and grows
+    over the blocks, to about 0.1 on features with a spread of about 1. No effect on other devices.
+    """
+    torch.backends.cudnn.allow_tf32 = False
+
+
 def _is_url(weights: str) -> bool:
     return urlparse(weights).scheme in ("https", "http", "file")
 

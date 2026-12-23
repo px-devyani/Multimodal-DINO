@@ -36,7 +36,7 @@ sys.path.insert(0, str(ROOT))  # so `benchmarking` and `misc` import when run as
 
 import torch  # noqa: E402
 
-from misc.backbone import default_device, load_backbone  # noqa: E402
+from misc.backbone import default_device, load_backbone, use_full_precision_convolutions  # noqa: E402
 from benchmarking.data import IMAGENET_MEAN, IMAGENET_STD, SAT_MEAN, SAT_STD, GeoBenchRGB, sample_to_rgb  # noqa: E402
 from benchmarking.data_gb2 import GB2_TASKS, find_gb2_task  # noqa: E402
 from benchmarking.data_s2 import S2_LAYOUTS, GeoBenchS2, RGBOnly  # noqa: E402
@@ -194,6 +194,7 @@ def extract_panopticon(args, task) -> None:
 
 def main(argv=None):
     args = parse_args(argv)
+    use_full_precision_convolutions()
     task = find_task(args.task, args.benchmark, args.benchmark_dir, args.gb2_dir)
     if args.panopticon:
         return extract_panopticon(args, task)
