@@ -60,6 +60,8 @@ into `W` px windows, runs the model on each and averages the features (folder na
 ```
 Omit `--weights` for a random-init pipeline check. This writes `features/<task>/stats.json` and
 `features/<task>/<model>-<weights>/{train,valid,test}.npz`.
+`--panopticon` runs the Panopticon foundation model on all Sentinel-2 bands of the task instead (the first run
+downloads its code and weights from GitHub); features go to `features/<task>/panopticon_vitb14-allbands/`.
 
 ## 4. Evaluate (kNN + linear probe)
 ```bash
@@ -67,6 +69,9 @@ Omit `--weights` for a random-init pipeline check. This writes `features/<task>/
     --features features/m-eurosat/dinov3_vitl16-dinov3_vitl16_pretrain_sat493m-eadcf0ff
 ```
 This writes `results/<task>/<features>.json` (full sweeps) and appends to `results/summary.csv`, next to the paper's number.
+`--features-b <dir>` scores a second model's features together with the first, side by side, and
+`--standardise` z-scores every feature dimension on the train split first. Results of DINOv3 + Panopticon:
+[docs/results/panopticon-dinov3-fusion.md](docs/results/panopticon-dinov3-fusion.md).
 
 ## Finetuning data: MMEarth100k
 ```bash

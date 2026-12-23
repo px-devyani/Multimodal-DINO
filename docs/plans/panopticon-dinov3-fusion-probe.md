@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-21
 - **Research:** [docs/research/dino-rgb-plus-geofm-feature-fusion.md](../research/dino-rgb-plus-geofm-feature-fusion.md)
-- **Status:** Approved (2026-12-21)
+- **Status:** Done (2026-12-21)
 
 ## Goal
 
@@ -61,45 +61,46 @@ Features are saved in the format the repo already uses, `{cls, patch_mean, label
 
 ### Phase 1: Panopticon input dataset (no model)
 
-- [ ] Tests first, in `test_panopticon.py`, with the fake geobench datasets used in `test_data_s2.py`:
+- [x] Tests first, in `test_panopticon.py`, with the fake geobench datasets used in `test_data_s2.py`:
   - each of the five tasks returns exactly the bands it has, in the documented order (m-brick-kiln without B6 and B9, m-so2sat without B1 and B9, the others 12 bands);
   - `chn_ids` has one wavelength per returned channel, in the same order;
   - each band is `(reflectance − mean) / std` with the given statistics; m-so2sat's 0..1 values are scaled first;
   - output is `(C, 224, 224)`; a no-data pixel becomes 0;
   - an integer label and a multi-label 0/1 vector both pass through; an unknown task raises.
-- [ ] Changes: `S2_WAVELENGTHS_NM`, `GeoBenchS2Bands` in `benchmarking/panopticon.py`.
-- [ ] Verify: `.venv/bin/pytest -q` (full suite).
+- [x] Changes: `S2_WAVELENGTHS_NM`, `GeoBenchS2Bands` in `benchmarking/panopticon.py`.
+- [x] Verify: `.venv/bin/pytest -q` (full suite).
 
 ### Phase 2: Panopticon extraction
 
-- [ ] Tests first:
+- [x] Tests first:
   - `panopticon_extract` with a fake model whose `get_intermediate_layers` returns known tokens: returns `cls` (B, D) and `patch_mean` (B, D) equal to the mean over tokens, and passes `chn_ids` repeated per batch item;
   - `extract_split(..., extract_fn=f)` calls `f` and still returns `cls`, `patch_mean`, `labels`; without it the behaviour is unchanged (existing tests untouched);
   - `extract_features.py --panopticon`: writes to `features/<task>/panopticon_vitb14-allbands/`; rejected together with `--adapter`, `--fixed-rgb`, `--weights`, `--window`, or a task outside `S2_LAYOUTS`; a cached folder is reused without loading the model;
+  - the per-band mean and std of a task's train split are computed on reflectance x 10,000 over the task's bands and cached as JSON (added after Phase 1, see Progress log);
   - one opt-in test that loads the real weights and checks output shapes (skipped unless an environment variable is set, like `test_real_eurosat.py`).
-- [ ] Changes: `load_panopticon`, `panopticon_extract`; `extract_fn` in `features.py`; the `--panopticon` branch in `extract_features.py`.
-- [ ] Verify: `.venv/bin/pytest -q`. Then a manual smoke run on m-eurosat (4,000 tiles), reporting images per second and whether MPS works. **Stop here**: this number replaces the 1.5–2.5 h estimate.
+- [x] Changes: `load_panopticon`, `panopticon_extract`; `extract_fn` in `features.py`; the `--panopticon` branch in `extract_features.py`.
+- [x] Verify: `.venv/bin/pytest -q`. Then a manual smoke run on m-eurosat (4,000 tiles), reporting images per second and whether MPS works. **Stop here**: this number replaces the 1.5–2.5 h estimate.
 
 ### Phase 3: Fused probe
 
-- [ ] Tests first:
+- [x] Tests first:
   - `standardise` uses the train split's mean and std for all three splits; a constant dimension does not produce NaN;
   - `fused_probe_input` returns 3584-dim rows for a 1024-dim and a 768-dim model, each block standardised separately;
   - different labels in the two folders raise an error naming the split;
   - `evaluate.py` without the new flags writes the same file name and summary row as today; with `--features-b` the name is `<a>+<b>`, with `--standardise` it ends in `-std`.
-- [ ] Changes: helpers in `probes.py`; flags in `evaluate.py`.
-- [ ] Verify: `.venv/bin/pytest -q`.
+- [x] Changes: helpers in `probes.py`; flags in `evaluate.py`.
+- [x] Verify: `.venv/bin/pytest -q`.
 
 ### Phase 4: Run and write up (no code)
 
-- [ ] Extract Panopticon features for the remaining four tasks.
-- [ ] Per task, seeds 0, 1, 2, linear probe only (`--skip-knn`), `--multilabel` for m-bigearthnet and benv2:
+- [x] Extract Panopticon features for the remaining four tasks.
+- [x] Per task, seeds 0, 1, 2, linear probe only (`--skip-knn`), `--multilabel` for m-bigearthnet and benv2:
   - DINOv3 `--standardise`;
   - Panopticon, raw and `--standardise`;
   - DINOv3 + Panopticon `--standardise`.
-- [ ] Check that no chosen learning rate sits at either end of the grid; report it if one does.
-- [ ] Write `docs/results/panopticon-dinov3-fusion.md`: mean and spread over seeds, next to the existing DINOv3 numbers; add the README lines.
-- [ ] Verify: `.venv/bin/pytest -q`; the numbers in the table match `results/summary.csv`.
+- [x] Check that no chosen learning rate sits at either end of the grid; report it if one does.
+- [x] Write `docs/results/panopticon-dinov3-fusion.md`: mean and spread over seeds, next to the existing DINOv3 numbers; add the README lines.
+- [x] Verify: `.venv/bin/pytest -q`; the numbers in the table match `results/summary.csv`.
 
 ## Risks
 
@@ -130,3 +131,25 @@ The plan was approved without changes, so the recommended options apply:
 ## Progress log
 
 (Filled in during implementation: phase, date, result, notes.)
+
+- **Phase 1, 2026-12-21: done.** `.venv/bin/pytest -q`: 257 passed, 1 skipped (baseline 242 passed, 1 skipped). No deviation.
+  - Wavelengths are the `gaussian.mu` values of Panopticon's evaluation code (geobreeze `sensors/sentinel2.yaml`), rounded to 0.01 nm.
+  - Normalisation checked: geobreeze's GEO-Bench loader z-scores with the dataset's own mean and std (`normalization_stats()`), no clipping and no division by 10,000. This matches the per-task statistics chosen at approval. Its per-dataset band order was not read; it does not matter because each channel carries its wavelength.
+  - Note for Phase 2: Phase 1 takes mean and std as arguments. Computing and caching them per task was not listed in any phase, so a test line was added to Phase 2.
+- **Phase 2, 2026-12-21: code and tests done, smoke run pending.** `.venv/bin/pytest -q`: 263 passed, 2 skipped (baseline 257 passed, 1 skipped; the new skip is the opt-in real-model test, `PANOPTICON_NETWORK_TEST=1`).
+  - `torch.hub` is pinned to commit `24a229a` of Panopticon-FM/panopticon (its `HEAD` on 2026-12-21), with `skip_validation=True` because the validation only accepts branches and tags.
+  - Added beyond the listed changes: `compute_band_stats` / `load_or_compute_band_stats` (the test line added after Phase 1), and a check that `--size` is a multiple of 14 with `--panopticon`.
+  - Not yet verified against the real model: `get_intermediate_layers(x, n=1, return_class_token=True)` is the DINOv2 call for the last block; the README shows it with a list of block indices. The smoke run will confirm it, together with MPS support and the speed.
+- **Phase 2, 2026-12-21: done.** `.venv/bin/pytest -q`: 264 passed, 2 skipped. With `PANOPTICON_NETWORK_TEST=1` the real-model test passes too.
+  - Bug found with the real model and fixed, with a test: Panopticon floor-divides the wavelengths it is given **in place**. `panopticon_extract` passed an expanded view of the dataset's `chn_ids`, so every batch would have shrunk the wavelengths further. It now passes a copy (`repeat`).
+  - Smoke run, m-eurosat, MPS, batch 32: 234 s for 4,000 tiles end to end, including a 12 s weights download (378 MB, cached at `~/.cache/torch/hub/panopticon_vitb14_teacher.pth`) and the band-statistics pass over the train split. About 17 tiles per second. `get_intermediate_layers(x, n=1, return_class_token=True)` works; features are 768 wide.
+  - Sanity probe (seed 0, results written outside `results/`): linear 97.60 test / 97.80 valid, kNN 96.10 test. DINOv3 fixed-RGB baseline on the same task: 95.23.
+  - New estimate for Phase 4: the remaining 89,000 tiles at this speed take about 1.5 h. The large-tile tasks (120 px) may load slower than m-eurosat's 64 px tiles.
+- **Phase 3, 2026-12-21: done.** `.venv/bin/pytest -q`: 273 passed, 2 skipped (baseline 264 passed, 2 skipped). No deviation.
+  - `standardise` and `fused_probe_input` in `probes.py`; `--features-b`, `--standardise` and `features_name` in `evaluate.py`. Without the new flags the file names and summary rows are unchanged.
+  - With `--features-b`, kNN (when not skipped) also runs on the joined features. Phase 4 uses `--skip-knn`.
+- **Phase 4, 2026-12-21: done.** Results: [docs/results/panopticon-dinov3-fusion.md](../results/panopticon-dinov3-fusion.md).
+  - Joined probe vs the better single model: m-bigearthnet +2.0 micro-F1 / +2.3 mAP, benv2 +1.0 / +1.1, m-so2sat +0.1, m-eurosat −0.5, m-brick-kiln −0.3.
+  - No chosen learning rate at an end of the grid in the new runs.
+  - Extraction of m-so2sat took 84 min of wall time because the Mac slept; the others ran at 17 to 20 tiles per second.
+  - 84 rows were added to `results/summary.csv`. README: two usage notes.

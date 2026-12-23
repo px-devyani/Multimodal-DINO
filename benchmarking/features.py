@@ -32,16 +32,18 @@ def extract_split(
     device: str = "cpu",
     num_workers: int = 0,
     window: int | None = None,
+    extract_fn: Callable[[torch.nn.Module, torch.Tensor], dict[str, torch.Tensor]] = extract,
 ) -> dict[str, np.ndarray]:
     """Return {"cls", "patch_mean"} float32 (N, D) arrays and int64 "labels" (N,).
 
     window: if given, the features are the mean over the image's windows (extract_windows).
+    extract_fn: what turns a batch into {"cls", "patch_mean"}; another model than DINOv3 brings its own.
     """
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers)
     cls, patch_mean, labels = [], [], []
     for images, y in loader:
         images = images.to(device)
-        feats = extract_windows(model, images, window) if window else extract(model, images)
+        feats = extract_windows(model, images, window) if window else extract_fn(model, images)
         cls.append(feats["cls"].float().cpu().numpy())
         patch_mean.append(feats["patch_mean"].float().cpu().numpy())
         labels.append(np.asarray(y, dtype=np.int64))

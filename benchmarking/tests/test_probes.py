@@ -273,3 +273,82 @@ def test_multilabel_loss_gradient_of_a_class_does_not_depend_on_the_number_of_cl
     wide_logits, wide_y = torch.cat([logits, logits], dim=1), torch.cat([y, y], dim=1)
     (many,) = torch.autograd.grad(multilabel_loss(wide_logits, wide_y), logits)
     assert torch.allclose(many, 2 * few)  # each copy adds the same gradient; nothing is divided away
+
+
+# --- standardising and joining the features of two models ------------------
+
+
+def feature_set(dim, offset=0.0, scale=1.0, labels=None, sizes=(6, 3, 4)):
+    """{split: feats} of one model: cls and patch_mean of width dim, values around offset with the given scale."""
+    rng = np.random.default_rng(dim)
+    out = {}
+    for split, n in zip(("train", "valid", "test"), sizes):
+        out[split] = {
+            "cls": (offset + scale * rng.normal(size=(n, dim))).astype(np.float32),
+            "patch_mean": (offset + scale * rng.normal(size=(n, dim))).astype(np.float32),
+            "labels": np.arange(n) % 2 if labels is None else labels[split],
+        }
+    return out
+
+
+def test_standardise_uses_the_train_split_for_every_split():
+    from benchmarking.probes import standardise
+
+    train = np.array([[0.0, 10.0], [2.0, 30.0]], dtype=np.float32)  # mean (1, 20), std (1, 10)
+    valid = np.array([[1.0, 20.0], [3.0, 0.0]], dtype=np.float32)
+    got_train, got_valid = standardise(train, valid)
+
+    np.testing.assert_allclose(got_train, [[-1, -1], [1, 1]])
+    np.testing.assert_allclose(got_valid, [[0, 0], [2, -2]])
+    assert got_train.dtype == got_valid.dtype == np.float32
+
+
+def test_standardise_leaves_a_constant_dimension_at_zero():
+    from benchmarking.probes import standardise
+
+    train = np.array([[5.0, 1.0], [5.0, 3.0]], dtype=np.float32)
+    got_train, got_test = standardise(train, np.array([[7.0, 2.0]], dtype=np.float32))
+
+    assert np.isfinite(got_train).all() and np.isfinite(got_test).all()
+    np.testing.assert_allclose(got_train[:, 0], 0)
+    np.testing.assert_allclose(got_test[0], [2, 0])  # the constant dimension is only centred
+
+
+def test_one_feature_set_without_standardising_is_the_plain_probe_input():
+    from benchmarking.probes import fused_probe_input
+
+    a = feature_set(4)
+    x = fused_probe_input([a])
+
+    assert set(x) == {"train", "valid", "test"}
+    for split in x:
+        np.testing.assert_array_equal(x[split], probe_input(a[split]))
+
+
+def test_two_feature_sets_are_joined_and_each_is_standardised_by_itself():
+    from benchmarking.probes import fused_probe_input
+
+    a, b = feature_set(4, offset=100.0, scale=50.0), feature_set(3, offset=-1.0, scale=0.01)
+    x = fused_probe_input([a, b], standardised=True)
+
+    assert x["train"].shape == (6, 2 * 4 + 2 * 3) and x["test"].shape == (4, 14)
+    # Both blocks end up on the same scale, whatever scale the model's features had.
+    np.testing.assert_allclose(x["train"].mean(axis=0), 0, atol=1e-4)
+    np.testing.assert_allclose(x["train"].std(axis=0), 1, atol=1e-4)
+    # A block is what standardising that model alone gives.
+    alone = fused_probe_input([b], standardised=True)
+    np.testing.assert_allclose(x["valid"][:, 8:], alone["valid"], atol=1e-5)
+
+    raw = fused_probe_input([a, b])  # not standardised: the two probe inputs side by side
+    np.testing.assert_array_equal(raw["test"], np.concatenate([probe_input(a["test"]), probe_input(b["test"])], axis=1))
+
+
+def test_feature_sets_with_different_labels_are_rejected_with_the_split_named():
+    from benchmarking.probes import fused_probe_input
+
+    a = feature_set(4)
+    swapped = {split: (1 - a[split]["labels"] if split == "valid" else a[split]["labels"]) for split in a}
+    with pytest.raises(ValueError, match="valid"):
+        fused_probe_input([a, feature_set(3, labels=swapped)])
+    with pytest.raises(ValueError, match="train"):
+        fused_probe_input([a, feature_set(3, sizes=(5, 3, 4))])  # another number of tiles

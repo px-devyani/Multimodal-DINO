@@ -353,3 +353,75 @@ def test_size_and_window_are_in_the_feature_folder_name_except_at_the_default_si
         script.parse_args(["--task", "m-eurosat", "--size", "64", "--window", "24"])  # not a multiple of 16
     with pytest.raises(SystemExit):
         script.parse_args(["--task", "m-eurosat", "--size", "64", "--window", "48"])  # does not divide the size
+
+
+# ---- a second model: Panopticon (--panopticon) ----
+
+
+def test_extract_split_can_use_another_extract_function(tiny_backbone):
+    calls = []
+
+    def half_width(model, images):
+        calls.append(len(images))
+        return {"cls": images.mean(dim=(2, 3)), "patch_mean": images.amax(dim=(2, 3))}
+
+    images = TinyImages()
+    feats = extract_split(tiny_backbone, images, batch_size=2, device="cpu", extract_fn=half_width)
+
+    assert calls == [2, 2, 1]
+    np.testing.assert_allclose(feats["cls"], images.x.mean(dim=(2, 3)).numpy(), atol=1e-6)
+    np.testing.assert_allclose(feats["patch_mean"], images.x.amax(dim=(2, 3)).numpy(), atol=1e-6)
+    np.testing.assert_array_equal(feats["labels"], np.arange(5))
+
+
+def test_panopticon_features_use_the_tasks_bands_and_their_own_folder(tmp_path, monkeypatch):
+    from benchmarking.panopticon import S2_WAVELENGTHS_NM, task_bands
+    from benchmarking.tests.test_panopticon import FakePanopticon
+
+    script = load_extract_script()
+    sizes = {"train": 4, "valid": 2, "test": 3}
+    monkeypatch.setattr(script, "find_task", lambda *a: fake_eurosat_task(sizes))
+    loaded = []
+
+    def fake_load(device):
+        loaded.append(FakePanopticon())
+        return loaded[-1]
+
+    monkeypatch.setattr(script, "load_panopticon", fake_load)
+    out = tmp_path / "features"
+    argv = ["--task", "m-eurosat", "--panopticon", "--device", "cpu", "--size", "28", "--batch-size", "2",
+            "--out", str(out)]
+
+    script.main(argv)
+
+    folder = out / "m-eurosat" / "panopticon_vitb14-allbands-size28"
+    for split, n in sizes.items():
+        feats = load_features(folder / f"{split}.npz")
+        assert feats["cls"].shape == (n, 6) and feats["patch_mean"].shape == (n, 6)
+        np.testing.assert_array_equal(feats["labels"], np.arange(n) % 2)
+    assert (out / "m-eurosat" / "panopticon_band_stats.json").is_file()
+    assert len(loaded) == 1  # one model for the three splits
+    # The model saw the task's 12 bands at 28 px, with their wavelengths.
+    sent = loaded[0].seen[0]
+    assert sent["imgs"].shape == (2, 12, 28, 28)
+    np.testing.assert_allclose(sent["chn_ids"][0], [S2_WAVELENGTHS_NM[b] for b in task_bands("m-eurosat")], rtol=1e-6)
+    # The fake CLS token is the sum of the wavelengths: the same for every tile.
+    np.testing.assert_allclose(feats["cls"][:, 0], sent["chn_ids"][0].sum().item(), rtol=1e-6)
+
+    script.main(argv)  # everything is cached: the model is not loaded again
+    assert len(loaded) == 1
+
+
+def test_panopticon_folder_name_and_the_options_it_cannot_be_combined_with(tmp_path):
+    import pytest
+
+    script = load_extract_script()
+    assert script.panopticon_tag(script.parse_args(["--task", "m-eurosat", "--panopticon"])) == "panopticon_vitb14-allbands"
+    assert script.parse_args(["--task", "benv2", "--panopticon"]).panopticon  # a GEO-Bench-2 task is allowed
+
+    for extra in (["--adapter", str(tmp_path)], ["--fixed-rgb"], ["--weights", "w.pth"], ["--window", "112"],
+                  ["--size", "32"]):  # 32 is not a multiple of Panopticon's 14 px patches
+        with pytest.raises(SystemExit):
+            script.parse_args(["--task", "m-eurosat", "--panopticon", *extra])
+    with pytest.raises(SystemExit):
+        script.parse_args(["--task", "m-forestnet", "--panopticon"])  # not a Sentinel-2 task
