@@ -4,7 +4,7 @@
 - **Research:** [dino-rgb-plus-geofm-feature-fusion.md](../research/dino-rgb-plus-geofm-feature-fusion.md),
   [spectral-content-probe.md](../research/spectral-content-probe.md)
 - **Builds on:** [panopticon-dinov3-fusion.md](../results/panopticon-dinov3-fusion.md)
-- **Status:** In progress (approved 2026-12-23; Phase 1 done)
+- **Status:** In progress (approved 2026-12-23; Phases 1 and 2 done)
 
 ## Goal
 For DINOv3 (RGB) and Panopticon, answer with numbers, for classification and for segmentation:
@@ -95,13 +95,13 @@ encoded); sparse autoencoders (more work, and need far more tokens than we cache
 - [x] Results document started: overlap and per-class tables.
 
 ### Phase 2: Panopticon band controls
-- [ ] Tests first (`test_panopticon.py`): `rgb` and `nonrgb` select the right bands, wavelengths and statistics
+- [x] Tests first (`test_panopticon.py`): `rgb` and `nonrgb` select the right bands, wavelengths and statistics
   for every task; together they are exactly `all`; the default output and folder name are unchanged; statistics
   are sliced from the cached all-band file, not recomputed.
-- [ ] Changes: `panopticon.py`, `extract_features.py`.
-- [ ] Verify: full suite. Extract both variants for the five tasks, then run `evaluate.py` for each variant
+- [x] Changes: `panopticon.py`, `extract_features.py`.
+- [x] Verify: full suite. Extract both variants for the five tasks, then run `evaluate.py` for each variant
   alone and joined with DINOv3 (seeds 0, 1, 2), and the Phase 1 diagnosis.
-- [ ] Results document: the four comparisons of the Approach table. This decides H3.
+- [x] Results document: the four comparisons of the Approach table. This decides H3.
 
 ### Phase 3: Content probes
 - [ ] Tests first (`test_content_targets.py`): a flat image has zero gradient energy; stripes give a higher
@@ -198,3 +198,11 @@ variant together; 663 GB are free.
   - The ridge grid was widened to 1e-5..100 after the first run picked values at its ends.
   - The first look's DINOv3 classes (compact high rise, scattered trees) were not confirmed.
   - Open question 1 (commit first) is not answered; nothing is committed. Phase 2 edits uncommitted files.
+- **Phase 2 (2026-12-23): done.** H3 holds in part: the bands help Panopticon alone on three tasks, but inside the
+  fusion clearly on m-so2sat only.
+  - Tests: 309 passed, 2 skipped, 0 failed (baseline 295 passed, 2 skipped; 14 new).
+  - Ran on gpu-box instead of the Mac: 20 extractions in 17 minutes, eight at a time.
+  - Addition to the plan: each side of `diagnose_features.py` takes several feature folders, so that differences between
+    two fusions get an interval.
+  - DINOv3 and all-band Panopticon were extracted again, so that every feature set has the same machine and settings.
+  - Open for Phase 3 or later: DINOv3's RGB is clipped at reflectance 0.286 and Panopticon's is not.

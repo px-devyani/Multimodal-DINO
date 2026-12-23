@@ -21,6 +21,8 @@ that same preprocessing, as the baseline to compare a finetuned model with:
 each z-scored with its mean and std over the task's train split (<out>/<task>/panopticon_band_stats.json).
 Features go to <out>/<task>/panopticon_vitb14-allbands/:
     python benchmarking/scripts/extract_features.py --task m-eurosat --panopticon
+--panopticon-bands rgb or nonrgb gives it only those bands, with the same statistics; the folder is then
+panopticon_vitb14-rgb/ or panopticon_vitb14-nonrgb/.
 
 A GEO-Bench-2 task (benv2) is read from --gb2-dir and only works with --adapter, --fixed-rgb or --panopticon.
 """
@@ -42,7 +44,8 @@ from benchmarking.data_gb2 import GB2_TASKS, find_gb2_task  # noqa: E402
 from benchmarking.data_s2 import S2_LAYOUTS, GeoBenchS2, RGBOnly  # noqa: E402
 from benchmarking.features import cached_extract, load_or_compute_stats  # noqa: E402
 from benchmarking.panopticon import (  # noqa: E402
-    PATCH_SIZE as PANOPTICON_PATCH_SIZE, GeoBenchS2Bands, load_or_compute_band_stats, load_panopticon, panopticon_extract,
+    BAND_SUBSETS, PATCH_SIZE as PANOPTICON_PATCH_SIZE, GeoBenchS2Bands, load_or_compute_band_stats, load_panopticon,
+    panopticon_extract,
 )
 from finetuning.data import EXTRA_BANDS, extra_band_stats  # noqa: E402
 from finetuning.model import build_model, load_trainable_state_dict  # noqa: E402
@@ -76,6 +79,8 @@ def parse_args(argv=None):
                    help="folder with MMEarth's band statistics; with --adapter the run's own data folder is used")
     p.add_argument("--panopticon", action="store_true",
                    help="the Panopticon model on all Sentinel-2 bands of the task, instead of DINOv3")
+    p.add_argument("--panopticon-bands", default="all", choices=BAND_SUBSETS,
+                   help="with --panopticon: every band of the task, only RGB, or every band but RGB")
     p.add_argument("--gb2-dir", type=Path, default=Path.home() / "dataset" / "geobench2",
                    help="folder with the GEO-Bench-2 downloads (for --task benv2)")
     args = p.parse_args(argv)
@@ -88,6 +93,8 @@ def parse_args(argv=None):
             p.error(f"--panopticon needs a Sentinel-2 task: {sorted(S2_LAYOUTS)}")
         if args.size % PANOPTICON_PATCH_SIZE:
             p.error(f"with --panopticon, --size must be a multiple of {PANOPTICON_PATCH_SIZE}")
+    if args.panopticon_bands != "all" and not args.panopticon:
+        p.error("--panopticon-bands only applies to --panopticon")
     if args.norm != "sat" and not args.fixed_rgb:
         p.error("--norm only applies to --fixed-rgb")
     if args.adapter and (args.weights or args.fixed_rgb):
@@ -172,18 +179,21 @@ def extract_all_bands(args, task) -> None:
 
 
 def panopticon_tag(args) -> str:
-    return "panopticon_vitb14-allbands" + size_suffix(args)
+    bands = "allbands" if args.panopticon_bands == "all" else args.panopticon_bands
+    return f"panopticon_vitb14-{bands}" + size_suffix(args)
 
 
 def extract_panopticon(args, task) -> None:
-    """--panopticon: every band the task has, z-scored with the statistics of its train split."""
+    """--panopticon: the task's bands, z-scored with the statistics of its train split."""
     task_dir = args.out / args.task
     mean, std = load_or_compute_band_stats(
         task_dir / "panopticon_band_stats.json", lambda: task.get_dataset(split="train"), args.task
     )
     get_model = functools.cache(lambda: load_panopticon(args.device))
     for split in SPLITS:
-        dataset = GeoBenchS2Bands(task.get_dataset(split=split), args.task, mean, std, size=args.size)
+        dataset = GeoBenchS2Bands(
+            task.get_dataset(split=split), args.task, mean, std, size=args.size, bands=args.panopticon_bands
+        )
         path = task_dir / panopticon_tag(args) / f"{split}.npz"
         feats = cached_extract(
             path, get_model, dataset, batch_size=args.batch_size, device=args.device,

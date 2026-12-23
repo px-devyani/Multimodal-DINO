@@ -205,3 +205,20 @@ def test_evaluation_labels_do_not_change_the_probe(tmp_path):
         alphas.append({k: v["alpha"] for k, v in r["scores"].items()})
 
     assert alphas[0] == alphas[1]
+
+
+def test_a_side_can_be_two_models_joined(tmp_path):
+    """A = model a, B = models a and b: B then scores exactly what "joined" scores for a against b."""
+    script = load_script("diagnose_features")
+    save_task(tmp_path, "a", 0)
+    save_task(tmp_path, "b", 1)
+    a, b = (str(tmp_path / "features/toy" / name) for name in "ab")
+
+    script.main(["--task", "toy", "--features-a", a, "--features-b", b, "--out", str(tmp_path / "single")])
+    script.main(["--task", "toy", "--features-a", a, "--features-b", a, b, "--names", "a", "both",
+                 "--out", str(tmp_path / "double")])
+
+    single = json.loads((tmp_path / "single" / "toy-DINOv3+Panopticon.json").read_text())
+    double = json.loads((tmp_path / "double" / "toy-a+both.json").read_text())
+    assert double["scores"]["B"] == single["scores"]["joined"]
+    assert double["features"] == [[a], [a, b]]

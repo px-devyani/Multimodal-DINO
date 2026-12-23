@@ -42,8 +42,9 @@ EVAL_SPLITS = ("valid", "test")
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--task", required=True)
-    p.add_argument("--features-a", type=Path, required=True, help="dir with train/valid/test .npz")
-    p.add_argument("--features-b", type=Path, required=True, help="the other model's dir, same tiles")
+    p.add_argument("--features-a", type=Path, nargs="+", required=True,
+                   help="dir with train/valid/test .npz; several are joined and count as one model")
+    p.add_argument("--features-b", type=Path, nargs="+", required=True, help="the same for the other side, same tiles")
     p.add_argument("--names", nargs=2, default=("DINOv3", "Panopticon"), metavar=("A", "B"))
     p.add_argument("--resamples", type=int, default=1000)
     p.add_argument("--seed", type=int, default=0, help="for the train holdout, the cross-fit folds and the bootstrap")
@@ -51,11 +52,11 @@ def parse_args(argv=None):
     return p.parse_args(argv)
 
 
-def diagnose(sets: list[dict], resamples: int = 1000, seed: int = 0) -> dict:
-    """sets: per model {"train" | "valid" | "test": features as load_features returns them}."""
-    joined = fused_probe_input(sets, standardised=True)  # also checks that the labels agree
-    a, b = (fused_probe_input([s], standardised=True) for s in sets)
-    labels = {split: sets[0][split]["labels"] for split in SPLITS}
+def diagnose(sides: list[list[dict]], resamples: int = 1000, seed: int = 0) -> dict:
+    """sides: for A and for B one or more models, each {"train" | "valid" | "test": features of load_features}."""
+    joined = fused_probe_input(sides[0] + sides[1], standardised=True)  # also checks that the labels agree
+    a, b = (fused_probe_input(side, standardised=True) for side in sides)
+    labels = {split: sides[0][0][split]["labels"] for split in SPLITS}
     multilabel = labels["train"].ndim == 2
     n_classes = labels["train"].shape[1] if multilabel else int(max(y.max() for y in labels.values())) + 1
     y = {s: v.astype(np.float64) if multilabel else np.eye(n_classes)[v] for s, v in labels.items()}
@@ -134,10 +135,11 @@ def to_markdown(task: str, names, r: dict) -> str:
 
 def main(argv=None):
     args = parse_args(argv)
-    sets = [{s: load_features(folder / f"{s}.npz") for s in SPLITS} for folder in (args.features_a, args.features_b)]
-    result = diagnose(sets, args.resamples, args.seed)
+    sides = [[{s: load_features(folder / f"{s}.npz") for s in SPLITS} for folder in folders]
+             for folders in (args.features_a, args.features_b)]
+    result = diagnose(sides, args.resamples, args.seed)
     result = {"task": args.task, "names": list(args.names),
-              "features": [str(args.features_a), str(args.features_b)], "seed": args.seed, **result}
+              "features": [[str(f) for f in folders] for folders in (args.features_a, args.features_b)], "seed": args.seed, **result}
     args.out.mkdir(parents=True, exist_ok=True)
     stem = f"{args.task}-{args.names[0]}+{args.names[1]}"
     (args.out / f"{stem}.json").write_text(json.dumps(result, indent=2))

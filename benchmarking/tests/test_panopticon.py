@@ -6,6 +6,7 @@ from benchmarking.data_s2 import S2_LAYOUTS
 from benchmarking.panopticon import BAND_ORDER, S2_WAVELENGTHS_NM, GeoBenchS2Bands, task_bands
 from benchmarking.tests.test_data import FakeGeobenchDataset
 from benchmarking.tests.test_data_s2 import make_sample
+from benchmarking.tests.test_probes import load_script
 
 
 def no_scaling(task):
@@ -216,3 +217,65 @@ def test_panopticon_extract_gives_the_model_its_own_copy_of_the_wavelengths():
 
     assert chn_ids.tolist() == [665.0, 560.0, 493.0]
     assert torch.equal(first["cls"], second["cls"])  # the second batch saw the same wavelengths as the first
+
+
+# ---- band subsets ----
+
+
+@pytest.mark.parametrize("task", sorted(S2_LAYOUTS))
+def test_rgb_and_nonrgb_split_the_bands_of_a_task(task):
+    assert task_bands(task, "rgb") == ("B4", "B3", "B2")
+    assert task_bands(task, "rgb") + task_bands(task, "nonrgb") == task_bands(task) == task_bands(task, "all")
+
+
+def test_an_unknown_band_subset_is_rejected():
+    with pytest.raises(ValueError, match="swir"):
+        task_bands("m-eurosat", "swir")
+
+
+@pytest.mark.parametrize("task", sorted(S2_LAYOUTS))
+def test_a_subset_holds_the_same_channels_as_the_all_band_item(task):
+    """Pixels, statistics and wavelengths of a subset are the all-band ones, cut out."""
+    n = len(task_bands(task))
+    stats = (100.0 + np.arange(n), 10.0 + np.arange(n))  # another mean and std for every band
+    label = np.array([0, 1]) if task in ("m-bigearthnet", "benv2") else 3
+    samples = FakeGeobenchDataset([make_sample([0.1 + 0.05 * k for k in range(18)], label=label)])
+    whole, rgb, nonrgb = (GeoBenchS2Bands(samples, task, *stats, size=8, bands=b) for b in ("all", "rgb", "nonrgb"))
+
+    assert torch.equal(rgb[0][0], whole[0][0][:3]) and torch.equal(nonrgb[0][0], whole[0][0][3:])
+    assert torch.equal(rgb.chn_ids, whole.chn_ids[:3]) and torch.equal(nonrgb.chn_ids, whole.chn_ids[3:])
+
+
+def test_the_feature_folder_names_the_bands_and_all_keeps_its_name():
+    script = load_script("extract_features")
+    base = ["--task", "m-eurosat", "--panopticon"]
+
+    assert script.panopticon_tag(script.parse_args(base)) == "panopticon_vitb14-allbands"
+    assert script.panopticon_tag(script.parse_args([*base, "--panopticon-bands", "all"])) == "panopticon_vitb14-allbands"
+    assert script.panopticon_tag(script.parse_args([*base, "--panopticon-bands", "rgb"])) == "panopticon_vitb14-rgb"
+    assert script.panopticon_tag(
+        script.parse_args([*base, "--panopticon-bands", "nonrgb", "--size", "112"])) == "panopticon_vitb14-nonrgb-size112"
+    with pytest.raises(SystemExit):  # only means something for Panopticon
+        script.parse_args(["--task", "m-eurosat", "--fixed-rgb", "--panopticon-bands", "rgb"])
+
+
+def test_the_script_cuts_a_subset_from_the_cached_all_band_statistics(tmp_path, monkeypatch):
+    script = load_script("extract_features")
+    tiles = FakeGeobenchDataset([make_sample([1000 + 100 * k + d for k in range(13)]) for d in (0, 50)])
+    task = type("Task", (), {"get_dataset": lambda self, split: tiles})()
+    model = FakePanopticon()
+    monkeypatch.setattr(script, "find_task", lambda *a: task)
+    monkeypatch.setattr(script, "load_panopticon", lambda device: model)
+    common = ["--task", "m-eurosat", "--panopticon", "--out", str(tmp_path), "--device", "cpu", "--size", "28"]
+
+    script.main(common)
+    stats_file = tmp_path / "m-eurosat" / "panopticon_band_stats.json"
+    before = stats_file.read_text()
+    all_bands = model.seen[0]
+    model.seen.clear()
+    script.main([*common, "--panopticon-bands", "rgb"])
+
+    assert stats_file.read_text() == before
+    assert torch.equal(model.seen[0]["imgs"], all_bands["imgs"][:, :3])
+    assert torch.equal(model.seen[0]["chn_ids"], all_bands["chn_ids"][:, :3])
+    assert (tmp_path / "m-eurosat" / "panopticon_vitb14-rgb-size28" / "test.npz").is_file()

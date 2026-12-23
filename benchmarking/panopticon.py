@@ -30,19 +30,24 @@ S2_WAVELENGTHS_NM = {
 # The commit of the Panopticon repository that torch.hub downloads, so the code that runs cannot change unseen.
 HUB_REPO = "Panopticon-FM/panopticon:24a229afb06a8a57a4c65b00ed615fad3b1fd82b"
 PATCH_SIZE = 14
+BAND_SUBSETS = ("all", "rgb", "nonrgb")
 
 
-def task_bands(task: str) -> tuple[str, ...]:
-    """The Sentinel-2 bands the task stores, in BAND_ORDER."""
+def task_bands(task: str, subset: str = "all") -> tuple[str, ...]:
+    """The Sentinel-2 bands the task stores, in BAND_ORDER: all of them, only RGB, or all but RGB."""
+    if subset not in BAND_SUBSETS:
+        raise ValueError(f"Unknown band subset {subset!r}; known: {BAND_SUBSETS}")
     if task not in S2_LAYOUTS:
         raise ValueError(f"No Sentinel-2 band layout for task {task!r}; known: {sorted(S2_LAYOUTS)}")
-    return tuple(band for band in BAND_ORDER if band in S2_LAYOUTS[task][1])
+    wanted = {"all": BAND_ORDER, "rgb": RGB_BANDS, "nonrgb": EXTRA_BANDS}[subset]
+    return tuple(band for band in wanted if band in S2_LAYOUTS[task][1])
 
 
-def raw_bands(sample, task: str) -> np.ndarray:
+def raw_bands(sample, task: str, subset: str = "all") -> np.ndarray:
     """The task's bands of one sample as reflectance x 10,000: float32 (C, H, W), in task_bands order."""
     scale, index = S2_LAYOUTS[task]
-    return np.stack([np.asarray(sample.bands[index[band]].data, dtype=np.float32) * scale for band in task_bands(task)])
+    bands = task_bands(task, subset)
+    return np.stack([np.asarray(sample.bands[index[band]].data, dtype=np.float32) * scale for band in bands])
 
 
 def compute_band_stats(dataset, task: str) -> tuple[np.ndarray, np.ndarray]:
@@ -72,20 +77,25 @@ def load_or_compute_band_stats(path: Path, get_train_split: Callable, task: str)
 class GeoBenchS2Bands(Dataset):
     """Wrap a geobench dataset (or a benchmarking.data_gb2 one) of one of the S2_LAYOUTS tasks.
 
-    Returns (tensor (C, size, size), label) with C = len(task_bands(task)). Each band is reflectance x 10,000,
-    z-scored with mean and std, which hold one value per band in task_bands order. chn_ids holds the bands'
-    wavelengths in that order. The label is an int, or for MULTILABEL_TASKS an int64 tensor of 0/1 per class.
+    Returns (tensor (C, size, size), label) with C = len(task_bands(task, bands)). Each band is reflectance
+    x 10,000, z-scored with mean and std. These always hold one value for every band of the task, in task_bands
+    order, also when bands selects a subset. chn_ids holds the wavelengths of the returned channels.
+    The label is an int, or for MULTILABEL_TASKS an int64 tensor of 0/1 per class.
     """
 
-    def __init__(self, geobench_dataset, task: str, mean, std, size: int = 224):
-        self.bands = task_bands(task)
+    def __init__(self, geobench_dataset, task: str, mean, std, size: int = 224, bands: str = "all"):
+        every_band = task_bands(task)
+        self.subset = bands
+        self.bands = task_bands(task, bands)
         self.ds = geobench_dataset
         self.task = task
         self.multilabel = task in MULTILABEL_TASKS
         self.mean = np.asarray(mean, dtype=np.float32)
         self.std = np.asarray(std, dtype=np.float32)
-        if len(self.mean) != len(self.bands) or len(self.std) != len(self.bands):
-            raise ValueError(f"{task} has {len(self.bands)} bands, got {len(self.mean)} means and {len(self.std)} stds")
+        if len(self.mean) != len(every_band) or len(self.std) != len(every_band):
+            raise ValueError(f"{task} has {len(every_band)} bands, got {len(self.mean)} means and {len(self.std)} stds")
+        keep = [every_band.index(band) for band in self.bands]
+        self.mean, self.std = self.mean[keep], self.std[keep]
         self.size = size
         self.chn_ids = torch.tensor([S2_WAVELENGTHS_NM[band] for band in self.bands], dtype=torch.float32)
 
@@ -103,7 +113,7 @@ class GeoBenchS2Bands(Dataset):
         else:
             raise TypeError(f"Expected an integer class label, got {type(sample.label).__name__}")
 
-        raw = raw_bands(sample, self.task)
+        raw = raw_bands(sample, self.task, self.subset)
         x = (raw - self.mean[:, None, None]) / self.std[:, None, None]
         x[raw == NO_DATA] = 0.0  # the band's mean, as benchmarking.data_s2 does for its extra bands
 
