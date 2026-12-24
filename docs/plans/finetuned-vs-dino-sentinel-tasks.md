@@ -85,8 +85,8 @@ Every code phase runs the full test suite and ends with a report and a stop.
 ### Phase 1: One code base
 The Mac had the segmentation work (`9508a44`, `41cb684`, and uncommitted `dataset_specs.py` changes). The server had
 the monitor commit `b88267f`.
-- [ ] Changes: commit the Mac's work, merge the server's commit, push to GitHub, bring the server to the same commit.
-- [ ] Verify: full suite on the Mac and on the server.
+- [x] Changes: commit the Mac's work, merge the server's commit, push to GitHub, bring the server to the same commit.
+- [x] Verify: full suite on the Mac and on the server.
 
 ### Phase 2: Classification, five tasks
 - [ ] Tests first: `--adapter-bands rgb` gives the features of the same tiles with the extra bands at 0; its feature
@@ -160,3 +160,5 @@ the monitor commit `b88267f`.
 5. PASTIS-R is included, last.
 
 ## Progress log
+- **Phase 1 (2026-12-24): done.** Merged without conflicts in `17eba88`. Full suite on the Mac and on the server: 366
+  passed, 2 skipped on each. The server has no access to GitHub, so it gets the pushed commits from the Mac over SSH.
