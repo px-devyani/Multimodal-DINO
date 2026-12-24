@@ -25,6 +25,33 @@ def probe_input(feats: dict[str, np.ndarray]) -> np.ndarray:
     return np.concatenate([feats["cls"], feats["patch_mean"]], axis=1).astype(np.float32)
 
 
+def standardise(train: np.ndarray, *others: np.ndarray) -> list[np.ndarray]:
+    """Z-score every dimension of train and of the other splits with train's mean and std."""
+    mean, std = train.mean(axis=0), train.std(axis=0)
+    std[std == 0] = 1.0  # a constant dimension is only centred
+    return [((x - mean) / std).astype(np.float32) for x in (train, *others)]
+
+
+def fused_probe_input(feature_sets: list[dict[str, dict]], standardised: bool = False) -> dict[str, np.ndarray]:
+    """The probe input per split for one model, or for several models side by side.
+
+    feature_sets: per model, {"train" | "valid" | "test": its features}. The models must have seen the same
+    tiles in the same order, which is checked on the labels. standardised: z-score each model's input by
+    itself (standardise) before joining, so a model with larger feature values does not dominate the probe.
+    """
+    splits = ("train", "valid", "test")
+    for split in splits:
+        labels = feature_sets[0][split]["labels"]
+        for other in feature_sets[1:]:
+            if not np.array_equal(labels, other[split]["labels"]):
+                raise ValueError(f"The feature folders do not hold the same tiles: their {split} labels differ")
+    blocks = []
+    for feats in feature_sets:
+        block = [probe_input(feats[split]) for split in splits]
+        blocks.append(standardise(*block) if standardised else block)
+    return {split: np.concatenate([block[i] for block in blocks], axis=1) for i, split in enumerate(splits)}
+
+
 def scale_lr(lr: float, batch_size: int) -> float:
     return lr * batch_size / 256.0
 

@@ -115,3 +115,19 @@ class RGBOnly(Dataset):
     def __getitem__(self, i: int) -> tuple[torch.Tensor, int]:
         x, label = self.dataset[i]
         return x[:3], label
+
+
+class ZeroExtraBands(Dataset):
+    """Another dataset's images with every channel after RGB set to 0, which is a band's mean: the RGB-only input
+    of a finetuned model, which always takes all channels."""
+
+    def __init__(self, dataset: Dataset):
+        self.dataset = dataset
+
+    def __len__(self) -> int:
+        return len(self.dataset)
+
+    def __getitem__(self, i: int) -> tuple[torch.Tensor, int]:
+        x, label = self.dataset[i]
+        x[3:] = 0
+        return x, label

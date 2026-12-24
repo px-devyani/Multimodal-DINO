@@ -11,7 +11,8 @@ Example:
 A finetuned model (folder written by finetuning/scripts/train.py) is given with --adapter. It gets all
 Sentinel-2 bands, preprocessed as in finetuning (benchmarking/data_s2.py); features go to
 <out>/<task>/<run>-<teacher|student>-step<N>/. With a --size other than 224 the folder name ends in
--size<S>, and with --window in -win<W>. --fixed-rgb gives the plain backbone the RGB channels of
+-size<S>, and with --window in -win<W>. --adapter-bands rgb sets the extra bands to 0, to see what the
+model does with RGB alone (<run>-<teacher|student>-step<N>-rgbonly). --fixed-rgb gives the plain backbone the RGB channels of
 that same preprocessing, as the baseline to compare a finetuned model with:
     python benchmarking/scripts/extract_features.py --task m-eurosat --adapter weights/finetuned/<run>
     python benchmarking/scripts/extract_features.py --task m-eurosat --fixed-rgb \
@@ -34,7 +35,7 @@ import torch  # noqa: E402
 from misc.backbone import default_device, load_backbone, use_full_precision_convolutions  # noqa: E402
 from benchmarking.data import IMAGENET_MEAN, IMAGENET_STD, SAT_MEAN, SAT_STD, GeoBenchRGB, sample_to_rgb  # noqa: E402
 from benchmarking.data_gb2 import GB2_TASKS, find_gb2_task  # noqa: E402
-from benchmarking.data_s2 import GeoBenchS2, RGBOnly  # noqa: E402
+from benchmarking.data_s2 import GeoBenchS2, RGBOnly, ZeroExtraBands  # noqa: E402
 from benchmarking.features import cached_extract, load_or_compute_stats  # noqa: E402
 from finetuning.data import EXTRA_BANDS, extra_band_stats  # noqa: E402
 from finetuning.model import build_model, load_trainable_state_dict  # noqa: E402
@@ -61,6 +62,8 @@ def parse_args(argv=None):
     p.add_argument("--out", type=Path, default=ROOT / "features")
     p.add_argument("--adapter", type=Path, default=None, help="finetuned run folder (config.json, checkpoint.pt)")
     p.add_argument("--which", default="teacher", choices=("teacher", "student"), help="with --adapter")
+    p.add_argument("--adapter-bands", default="all", choices=("all", "rgb"),
+                   help="with --adapter: every band, or RGB with the extra bands set to 0")
     p.add_argument("--fixed-rgb", action="store_true", help="plain backbone on the RGB of the finetuning preprocessing")
     p.add_argument("--norm", default="sat", choices=tuple(RGB_NORMS),
                    help="with --fixed-rgb: RGB normalisation; imagenet for the web (LVD-1689M) weights")
@@ -71,6 +74,8 @@ def parse_args(argv=None):
     args = p.parse_args(argv)
     if args.task in GB2_TASKS and not (args.adapter or args.fixed_rgb):
         p.error("a GEO-Bench-2 task needs --adapter or --fixed-rgb")
+    if args.adapter_bands != "all" and not args.adapter:
+        p.error("--adapter-bands only applies to --adapter")
     if args.norm != "sat" and not args.fixed_rgb:
         p.error("--norm only applies to --fixed-rgb")
     if args.adapter and (args.weights or args.fixed_rgb):
@@ -130,6 +135,8 @@ def extract_all_bands(args, task) -> None:
         # The step is part of the name, so features cached before the run trained further are not reused.
         model, config, step = load_adapted(args.adapter, args.which, args.device)
         tag = f"{args.adapter.name}-{args.which}-step{step}"
+        if args.adapter_bands == "rgb":
+            tag += "-rgbonly"
         mean, std = extra_band_stats(config["data"])
         get_model = lambda: model  # noqa: E731
     else:
@@ -147,6 +154,8 @@ def extract_all_bands(args, task) -> None:
         )
         if args.fixed_rgb:
             dataset = RGBOnly(dataset)
+        elif args.adapter_bands == "rgb":
+            dataset = ZeroExtraBands(dataset)
         path = args.out / args.task / tag / f"{split}.npz"
         feats = cached_extract(
             path, get_model, dataset, batch_size=args.batch_size, device=args.device, window=args.window

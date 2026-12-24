@@ -60,6 +60,8 @@ into `W` px windows, runs the model on each and averages the features (folder na
 ```
 Omit `--weights` for a random-init pipeline check. This writes `features/<task>/stats.json` and
 `features/<task>/<model>-<weights>/{train,valid,test}.npz`.
+`--adapter <run>` extracts a finetuned model's features from all Sentinel-2 bands; `--adapter-bands rgb` sets the
+extra bands to 0. `--fixed-rgb` is the baseline to compare with: plain DINOv3 on the same RGB.
 
 ## 4. Evaluate (kNN + linear probe)
 ```bash
@@ -67,6 +69,8 @@ Omit `--weights` for a random-init pipeline check. This writes `features/<task>/
     --features features/m-eurosat/dinov3_vitl16-dinov3_vitl16_pretrain_sat493m-eadcf0ff
 ```
 This writes `results/<task>/<features>.json` (full sweeps) and appends to `results/summary.csv`, next to the paper's number.
+`--features-b <dir>` scores a second model's features together with the first, side by side, and
+`--standardise` z-scores every feature dimension on the train split first.
 
 ## Finetuning data: MMEarth100k
 ```bash
