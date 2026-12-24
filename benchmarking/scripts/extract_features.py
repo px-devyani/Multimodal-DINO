@@ -18,7 +18,7 @@ that same preprocessing, as the baseline to compare a finetuned model with:
     python benchmarking/scripts/extract_features.py --task m-eurosat --fixed-rgb \
         --weights weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
 
-A GEO-Bench-2 task (benv2) is read from --gb2-dir and only works with --adapter or --fixed-rgb.
+A GEO-Bench-2 task (benv2, treesatai) is read from --gb2-dir and only works with --adapter or --fixed-rgb.
 """
 
 import argparse
@@ -70,7 +70,7 @@ def parse_args(argv=None):
     p.add_argument("--mmearth", default=str(ROOT / "data" / "mmearth" / "data_100k_v001"),
                    help="folder with MMEarth's band statistics; with --adapter the run's own data folder is used")
     p.add_argument("--gb2-dir", type=Path, default=Path.home() / "dataset" / "geobench2",
-                   help="folder with the GEO-Bench-2 downloads (for --task benv2)")
+                   help="folder with the GEO-Bench-2 downloads (for --task benv2 or treesatai)")
     args = p.parse_args(argv)
     if args.task in GB2_TASKS and not (args.adapter or args.fixed_rgb):
         p.error("a GEO-Bench-2 task needs --adapter or --fixed-rgb")

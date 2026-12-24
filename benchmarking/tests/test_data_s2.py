@@ -130,9 +130,9 @@ def real_band_means(task_name, n=30):
 
 
 @pytest.mark.filterwarnings("ignore")
-# m-bigearthnet and benv2 are L2A, where B9 is as bright as B8A: they have their own real-data tests
+# m-bigearthnet, benv2 and treesatai are L2A, where B9 is as bright as B8A: they have their own real-data tests
 # (below, and in test_data_gb2.py).
-@pytest.mark.parametrize("task_name", sorted(set(S2_LAYOUTS) - {"m-bigearthnet", "benv2"}))
+@pytest.mark.parametrize("task_name", sorted(set(S2_LAYOUTS) - {"m-bigearthnet", "benv2", "treesatai"}))
 def test_real_bands_look_like_the_bands_they_are_named(task_name):
     mean = real_band_means(task_name)
     present = {band for band in EXTRA_BANDS if band in S2_LAYOUTS[task_name][1]}

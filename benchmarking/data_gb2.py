@@ -45,6 +45,12 @@ BENV2_CLASSES = (
     "Marine waters",
 )
 
+# Class order of the GEO-Bench-2 loader (geobench_v2/datasets/treesatai.py, classes).
+TREESATAI_CLASSES = (
+    "Abies", "Acer", "Alnus", "Betula", "Cleared", "Fagus", "Fraxinus", "Larix", "Picea", "Pinus", "Populus",
+    "Prunus", "Pseudotsuga", "Quercus", "Tilia",
+)
+
 
 def read_index(f, start: int = 0) -> pd.DataFrame:
     """The index table of the tortilla that begins at byte `start` of the open file f."""
@@ -57,12 +63,15 @@ def read_index(f, start: int = 0) -> pd.DataFrame:
     return pd.read_parquet(io.BytesIO(f.read(length)))
 
 
-class BigEarthNetV2:
-    """One split of GEO-Bench-2's BigEarthNet V2: 12 Sentinel-2 bands and a 0/1 label over BENV2_CLASSES.
+class Sentinel2Tiles:
+    """One split of a multi-label dataset: each tile's Sentinel-2 raster as stored, and a 0/1 label over `classes`.
 
-    The Sentinel-2 raster holds B1-B8, B8A, B9, B11, B12 in that order, as reflectance x 10,000 (L2A).
-    The Sentinel-1 raster of each sample is not read.
+    A subclass names its classes and the index column that lists a tile's class names. The other rasters of a
+    sample (Sentinel-1, aerial) are not read.
     """
+
+    classes: tuple[str, ...]
+    label_column: str
 
     def __init__(self, path: Path, split: str):
         if split not in SPLIT_NAMES:
@@ -71,7 +80,7 @@ class BigEarthNetV2:
         with self.path.open("rb") as f:
             index = read_index(f)
         self.index = index[index["tortilla:data_split"] == SPLIT_NAMES[split]].reset_index(drop=True)
-        self.class_index = {name: i for i, name in enumerate(BENV2_CLASSES)}
+        self.class_index = {name: i for i, name in enumerate(self.classes)}
 
     def __len__(self) -> int:
         return len(self.index)
@@ -87,14 +96,33 @@ class BigEarthNetV2:
         with rasterio.MemoryFile(tiff) as memory, memory.open() as src:
             image = src.read()
 
-        label = np.zeros(len(BENV2_CLASSES), dtype=np.int64)
-        label[[self.class_index[name] for name in row["labels"]]] = 1
+        label = np.zeros(len(self.classes), dtype=np.int64)
+        label[[self.class_index[name] for name in row[self.label_column]]] = 1
         return SimpleNamespace(bands=[SimpleNamespace(data=channel) for channel in image], label=label)
 
 
+class BigEarthNetV2(Sentinel2Tiles):
+    """GEO-Bench-2's BigEarthNet V2: B1-B8, B8A, B9, B11, B12 in that order, as reflectance x 10,000 (L2A)."""
+
+    classes = BENV2_CLASSES
+    label_column = "labels"
+
+
+class TreeSatAI(Sentinel2Tiles):
+    """GEO-Bench-2's TreeSatAI: tree genera in 60 m forest tiles, as reflectance x 10,000.
+
+    The raster holds B2, B3, B4, B8, B5, B6, B7, B8A, B11, B12, B1, B9 in that order. It is stored as 304 x 304 px
+    but has only 6 x 6 real pixels. Every listed genus counts, whatever its share of the area, as in the
+    GEO-Bench-2 loader.
+    """
+
+    classes = TREESATAI_CLASSES
+    label_column = "species_labels"
+
+
 # Task name -> the file under the GEO-Bench-2 folder, and the class that reads it.
-GB2_TASKS = {"benv2": "benv2/geobench_benv2.tortilla"}
-GB2_READERS = {"benv2": BigEarthNetV2}
+GB2_TASKS = {"benv2": "benv2/geobench_benv2.tortilla", "treesatai": "treesatai/geobench_treesatai.tortilla"}
+GB2_READERS = {"benv2": BigEarthNetV2, "treesatai": TreeSatAI}
 
 
 class GB2Task:
