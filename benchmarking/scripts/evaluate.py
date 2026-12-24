@@ -2,13 +2,15 @@
 
 Reads <features>/{train,valid,test}.npz (from extract_features.py). Writes
 <out>/<task>/<features dir name>.json (full LR / k sweeps) and appends to <out>/summary.csv.
-Hyperparameters are chosen on valid; test accuracy is reported for that choice.
+Hyperparameters are chosen on valid; test accuracy and macro-F1 are reported for that choice. The JSON also holds
+the accuracy and F1 of each class, in the order of the label values (null: no tile of the class in the split).
 
 --seed sets the linear probe's initialisation and batch order. A seed other than 0 writes
 <features dir name>-seed<N>.json. kNN does not depend on the seed: pass --skip-knn for the extra seeds.
 
---multilabel is for tasks whose labels are a 0/1 matrix (m-bigearthnet). summary.csv then gets two rows
-per method, micro-F1 (the value the hyperparameter is chosen on) and mAP, told apart by the metric column.
+--multilabel is for tasks whose labels are a 0/1 matrix (m-bigearthnet). summary.csv then has
+micro-F1 (the value the hyperparameter is chosen on) and mAP in place of accuracy. Every task gets one row per
+method and metric, told apart by the metric column.
 
 --features-b names a second features dir, of another model on the same tiles: the probe then gets both
 models' features side by side (kNN too). --standardise z-scores every feature dimension with its mean and
@@ -84,7 +86,7 @@ def parse_args(argv=None):
     p.add_argument("--ks", type=int, nargs="+", default=list(KNN_KS))
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--skip-knn", action="store_true", help="linear probe only (kNN is the same for every seed)")
-    p.add_argument("--multilabel", action="store_true", help="labels are a 0/1 matrix: report micro-F1 and mAP")
+    p.add_argument("--multilabel", action="store_true", help="labels are a 0/1 matrix: report micro-F1, mAP and macro-F1")
     return p.parse_args(argv)
 
 
@@ -106,11 +108,12 @@ def main(argv=None):
     config = {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()}
     out_json.write_text(json.dumps({"config": config, "results": results}, indent=2))
 
-    # One summary row per reported number: accuracy, or micro-F1 and mAP for a multi-label task.
+    # One summary row per reported number: accuracy (micro-F1 and mAP for a multi-label task) and macro-F1.
     rows = []
     for r in results:
         numbers = [("micro_f1", r["val_acc"], r["test_acc"]), ("map", r["val_map"], r["test_map"])] \
             if args.multilabel else [("accuracy", r["val_acc"], r["test_acc"])]
+        numbers.append(("macro_f1", r["val_macro_f1"], r["test_macro_f1"]))
         for metric, val, test in numbers:
             rows.append({
                 "task": args.task, "features": name, "method": r["method"], "hparam": r["hparam"],

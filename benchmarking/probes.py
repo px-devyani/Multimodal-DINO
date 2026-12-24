@@ -9,6 +9,9 @@ weights ~ N(0, 0.01), zero bias.
 Multi-label tasks (labels are a 0/1 matrix, one column per class) use the *_multilabel functions: the same
 kNN and linear probe, with a per-class decision. They report micro-F1 at a 0.5 threshold (the value the
 hyperparameter is chosen on, stored under val_acc / test_acc) and mAP, which needs no threshold.
+
+Every function also returns, for the chosen hyperparameter only, macro-F1 (val_macro_f1, test_macro_f1) and the
+accuracy and F1 of each class (per_class), see class_scores.
 """
 
 import numpy as np
@@ -65,10 +68,33 @@ def _accuracy(pred: torch.Tensor, y: torch.Tensor) -> float:
     return float((pred == y).float().mean())
 
 
-def _summary(method: str, sweep: list[dict]) -> dict:
+def class_scores(pred, y) -> dict:
+    """Accuracy and F1 of each class, and macro-F1, their mean F1. pred and y are 0/1 matrices (N, classes).
+
+    A class's accuracy is the share of its tiles that are predicted as that class (recall). Tiles correctly
+    predicted not to have the class do not count: a rare class that is never predicted would score high.
+    A class without a tile in y gets None and is left out of the mean.
+    """
+    pred, y = np.asarray(pred).astype(bool), np.asarray(y).astype(bool)
+    hits, tiles, predicted = (pred & y).sum(axis=0), y.sum(axis=0), pred.sum(axis=0)
+    accuracy = [float(h / t) if t else None for h, t in zip(hits, tiles)]
+    f1 = [float(2 * h / (t + p)) if t else None for h, t, p in zip(hits, tiles, predicted)]
+    return {"accuracy": accuracy, "f1": f1, "macro_f1": float(np.mean([v for v in f1 if v is not None]))}
+
+
+def _one_hot(classes: torch.Tensor, n_classes: int) -> np.ndarray:
+    return F.one_hot(classes, n_classes).numpy()
+
+
+def _summary(method: str, sweep: list[dict], classes: list[dict]) -> dict:
+    """classes: per run of the sweep, {"val" | "test": its class_scores}; only the chosen run's are kept."""
     best = select_on_val(sweep)
+    chosen = classes[sweep.index(best)]
     return {"method": method, "hparam": best["hparam"], "val_acc": best["val_acc"],
-            "test_acc": best["test_acc"], "sweep": sweep}
+            "test_acc": best["test_acc"], "val_macro_f1": chosen["val"]["macro_f1"],
+            "test_macro_f1": chosen["test"]["macro_f1"],
+            "per_class": {split: {k: s[k] for k in ("accuracy", "f1")} for split, s in chosen.items()},
+            "sweep": sweep}
 
 
 @torch.no_grad()
@@ -81,19 +107,21 @@ def _knn_predict(x_train, y_train, x_query, k, n_classes, temperature=0.07):
     return votes.argmax(dim=1)
 
 
+def _single_label_classes(val, y_val, test, y_test, n_classes: int) -> dict:
+    return {"val": class_scores(_one_hot(val, n_classes), _one_hot(y_val, n_classes)),
+            "test": class_scores(_one_hot(test, n_classes), _one_hot(y_test, n_classes))}
+
+
 def knn_eval(x_train, y_train, x_val, y_val, x_test, y_test, ks=KNN_KS) -> dict:
     xtr, xva, xte = (torch.as_tensor(a, dtype=torch.float32) for a in (x_train, x_val, x_test))
     ytr, yva, yte = (torch.as_tensor(a, dtype=torch.long) for a in (y_train, y_val, y_test))
     n_classes = int(max(ytr.max(), yva.max(), yte.max())) + 1
-    sweep = [
-        {
-            "hparam": k,
-            "val_acc": _accuracy(_knn_predict(xtr, ytr, xva, k, n_classes), yva),
-            "test_acc": _accuracy(_knn_predict(xtr, ytr, xte, k, n_classes), yte),
-        }
-        for k in ks
-    ]
-    return _summary("knn", sweep)
+    sweep, classes = [], []
+    for k in ks:
+        val, test = (_knn_predict(xtr, ytr, x, k, n_classes) for x in (xva, xte))
+        sweep.append({"hparam": k, "val_acc": _accuracy(val, yva), "test_acc": _accuracy(test, yte)})
+        classes.append(_single_label_classes(val, yva, test, yte, n_classes))
+    return _summary("knn", sweep, classes)
 
 
 def multilabel_loss(logits: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
@@ -136,16 +164,14 @@ def linear_probe_eval(
     ytr, yva, yte = (torch.as_tensor(a, dtype=torch.long) for a in (y_train, y_val, y_test))
     n_classes = int(max(ytr.max(), yva.max(), yte.max())) + 1
     batch_size = min(batch_size, len(xtr))
-    sweep = []
+    sweep, classes = [], []
     for lr in lrs:
         head = _train_linear(xtr, ytr, n_classes, lr, iterations, batch_size, seed)
         with torch.no_grad():
-            sweep.append({
-                "hparam": lr,
-                "val_acc": _accuracy(head(xva).argmax(1), yva),
-                "test_acc": _accuracy(head(xte).argmax(1), yte),
-            })
-    return _summary("linear", sweep)
+            val, test = head(xva).argmax(1), head(xte).argmax(1)
+        sweep.append({"hparam": lr, "val_acc": _accuracy(val, yva), "test_acc": _accuracy(test, yte)})
+        classes.append(_single_label_classes(val, yva, test, yte, n_classes))
+    return _summary("linear", sweep, classes)
 
 
 # --- multi-label ------------------------------------------------------------
@@ -166,17 +192,18 @@ def mean_average_precision(scores, y) -> float:
     return float(np.mean([average_precision_score(y[:, c], scores[:, c]) for c in present]))
 
 
-def _multilabel_scores(scores: torch.Tensor, y: torch.Tensor, threshold: float) -> tuple[float, float]:
-    return micro_f1(scores.numpy() >= threshold, y.numpy()), mean_average_precision(scores.numpy(), y.numpy())
+def _multilabel_scores(scores: torch.Tensor, y: torch.Tensor, threshold: float) -> tuple[float, float, dict]:
+    pred, scores, y = scores.numpy() >= threshold, scores.numpy(), y.numpy()
+    return micro_f1(pred, y), mean_average_precision(scores, y), class_scores(pred, y)
 
 
-def _multilabel_sweep_entry(hparam, val: tuple[float, float], test: tuple[float, float]) -> dict:
-    return {"hparam": hparam, "val_acc": val[0], "test_acc": test[0], "val_map": val[1], "test_map": test[1]}
-
-
-def _multilabel_summary(method: str, sweep: list[dict]) -> dict:
+def _multilabel_summary(method: str, runs: list[tuple]) -> dict:
+    """runs: per hyperparameter, (its value, _multilabel_scores on val, _multilabel_scores on test)."""
+    sweep = [{"hparam": hparam, "val_acc": val[0], "test_acc": test[0], "val_map": val[1], "test_map": test[1]}
+             for hparam, val, test in runs]
+    classes = [{"val": val[2], "test": test[2]} for _, val, test in runs]
     best = select_on_val(sweep)  # chosen on val micro-F1
-    return {**_summary(method, sweep), "metric": "micro_f1", "val_map": best["val_map"], "test_map": best["test_map"]}
+    return {**_summary(method, sweep, classes), "metric": "micro_f1", "val_map": best["val_map"], "test_map": best["test_map"]}
 
 
 @torch.no_grad()
@@ -191,15 +218,15 @@ def _knn_scores_multilabel(x_train, y_train, x_query, k, temperature=0.07):
 def knn_eval_multilabel(x_train, y_train, x_val, y_val, x_test, y_test, ks=KNN_KS) -> dict:
     xtr, ytr, xva, yva, xte, yte = (
         torch.as_tensor(a, dtype=torch.float32) for a in (x_train, y_train, x_val, y_val, x_test, y_test))
-    sweep = [
-        _multilabel_sweep_entry(
+    runs = [
+        (
             k,
             _multilabel_scores(_knn_scores_multilabel(xtr, ytr, xva, k), yva, threshold=0.5),
             _multilabel_scores(_knn_scores_multilabel(xtr, ytr, xte, k), yte, threshold=0.5),
         )
         for k in ks
     ]
-    return _multilabel_summary("knn", sweep)
+    return _multilabel_summary("knn", runs)
 
 
 def linear_probe_eval_multilabel(
@@ -210,13 +237,13 @@ def linear_probe_eval_multilabel(
     xtr, ytr, xva, yva, xte, yte = (
         torch.as_tensor(a, dtype=torch.float32) for a in (x_train, y_train, x_val, y_val, x_test, y_test))
     batch_size = min(batch_size, len(xtr))
-    sweep = []
+    runs = []
     for lr in lrs:
         head = _train_linear(xtr, ytr, ytr.shape[1], lr, iterations, batch_size, seed, multilabel=True)
         with torch.no_grad():
-            sweep.append(_multilabel_sweep_entry(
+            runs.append((
                 lr,
                 _multilabel_scores(head(xva).sigmoid(), yva, threshold=0.5),
                 _multilabel_scores(head(xte).sigmoid(), yte, threshold=0.5),
             ))
-    return _multilabel_summary("linear", sweep)
+    return _multilabel_summary("linear", runs)

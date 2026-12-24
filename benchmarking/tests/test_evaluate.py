@@ -46,8 +46,23 @@ def test_without_the_new_options_nothing_changes(tmp_path):
     load_script("evaluate").main(["--task", "m-eurosat", "--features", str(a), "--out", str(out), *FAST])
 
     assert (out / "m-eurosat" / "dino.json").is_file()
-    (row,) = summary_rows(out)
-    assert row["features"] == "dino" and row["method"] == "linear" and float(row["test_acc_pct"]) == 100.0
+    rows = summary_rows(out)
+    assert [r["metric"] for r in rows] == ["accuracy", "macro_f1"]
+    for row in rows:
+        assert row["features"] == "dino" and row["method"] == "linear" and float(row["test_acc_pct"]) == 100.0
+
+
+def test_a_class_without_test_tiles_is_null_in_the_json(tmp_path):
+    a = save_features(tmp_path / "features" / "dino")
+    test = dict(np.load(a / "test.npz"))
+    np.savez(a / "test.npz", **{k: v[test["labels"] != 2] for k, v in test.items()})
+    out = tmp_path / "results"
+
+    load_script("evaluate").main(["--task", "m-eurosat", "--features", str(a), "--out", str(out), *FAST])
+
+    text = (out / "m-eurosat" / "dino.json").read_text()
+    assert "NaN" not in text  # not valid JSON
+    assert json.loads(text)["results"][0]["per_class"]["test"]["accuracy"] == [1.0, 1.0, None]
 
 
 def test_two_folders_are_scored_together_under_a_joined_name(tmp_path):
@@ -63,7 +78,7 @@ def test_two_folders_are_scored_together_under_a_joined_name(tmp_path):
     assert result["config"]["features_b"] == str(b) and result["config"]["standardise"] is True
     assert (out / "m-eurosat" / "dino+pan-std-seed1.json").is_file()
     rows = summary_rows(out)
-    assert [r["features"] for r in rows] == ["dino+pan-std"] * 2 and [r["seed"] for r in rows] == ["0", "1"]
+    assert [r["features"] for r in rows] == ["dino+pan-std"] * 4 and [r["seed"] for r in rows] == ["0", "0", "1", "1"]
     assert all(float(r["test_acc_pct"]) == 100.0 for r in rows)
 
 

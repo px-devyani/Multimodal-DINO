@@ -131,7 +131,8 @@ def test_evaluate_main_writes_json_and_summary(tmp_path, splits):
     assert all(r["test_acc"] == 1.0 for r in result["results"])
 
     rows = list(csv.DictReader((out_dir / "summary.csv").open()))
-    assert len(rows) == 2
+    assert [(r["method"], r["metric"]) for r in rows] == [
+        ("knn", "accuracy"), ("knn", "macro_f1"), ("linear", "accuracy"), ("linear", "macro_f1")]
     assert rows[0]["paper_vitl_sat"] == "94.1"
     assert float(rows[0]["test_acc_pct"]) == 100.0
 
@@ -233,11 +234,12 @@ def test_evaluate_main_multilabel_writes_micro_f1_and_map_rows(tmp_path, multila
 
     rows = list(csv.DictReader((out_dir / "summary.csv").open()))
     assert [(r["method"], r["metric"]) for r in rows] == [
-        ("knn", "micro_f1"), ("knn", "map"), ("linear", "micro_f1"), ("linear", "map")]
+        ("knn", "micro_f1"), ("knn", "map"), ("knn", "macro_f1"),
+        ("linear", "micro_f1"), ("linear", "map"), ("linear", "macro_f1")]
     assert float(rows[0]["test_acc_pct"]) == 100.0
 
 
-def test_evaluate_single_label_rows_are_marked_as_accuracy(tmp_path, splits):
+def test_evaluate_single_label_rows_are_marked_as_accuracy_and_macro_f1(tmp_path, splits):
     feat_dir = tmp_path / "features"
     feat_dir.mkdir()
     for split, (x, y) in splits.items():
@@ -246,7 +248,75 @@ def test_evaluate_single_label_rows_are_marked_as_accuracy(tmp_path, splits):
     load_script("evaluate").main(["--task", "m-eurosat", "--features", str(feat_dir), "--out", str(out_dir),
                                   "--lrs", "0.1", "--iterations", "50", "--ks", "1"])
     rows = list(csv.DictReader((out_dir / "summary.csv").open()))
-    assert [r["metric"] for r in rows] == ["accuracy", "accuracy"]
+    assert [r["metric"] for r in rows] == ["accuracy", "macro_f1", "accuracy", "macro_f1"]
+
+
+# --- macro-F1 and per-class scores ----------------------------------------------
+
+from sklearn.metrics import f1_score, recall_score  # noqa: E402
+
+from benchmarking.probes import class_scores  # noqa: E402
+
+
+def test_class_scores_equal_scikit_learn_for_one_label_per_tile():
+    rng = np.random.default_rng(0)
+    y, pred = rng.integers(0, 4, size=(2, 200))
+    scores = class_scores(np.eye(4)[pred], np.eye(4)[y])
+    assert scores["accuracy"] == pytest.approx(recall_score(y, pred, average=None))
+    assert scores["f1"] == pytest.approx(f1_score(y, pred, average=None))
+    assert scores["macro_f1"] == pytest.approx(f1_score(y, pred, average="macro"))
+
+
+def test_class_scores_equal_scikit_learn_for_several_labels_per_tile():
+    rng = np.random.default_rng(0)
+    y, pred = rng.integers(0, 2, size=(2, 200, 5))
+    scores = class_scores(pred, y)
+    assert scores["accuracy"] == pytest.approx(recall_score(y, pred, average=None))
+    assert scores["f1"] == pytest.approx(f1_score(y, pred, average=None))
+    assert scores["macro_f1"] == pytest.approx(f1_score(y, pred, average="macro"))
+
+
+def test_class_scores_of_an_absent_class_and_of_a_class_never_predicted():
+    y = np.array([[1, 0, 0], [1, 0, 0], [0, 1, 0]])
+    pred = np.array([[1, 0, 0], [1, 0, 0], [0, 0, 1]])
+    scores = class_scores(pred, y)
+    assert scores["accuracy"] == [1.0, 0.0, None]  # class 2 has no tile: no score, not a score of 0
+    assert scores["f1"] == [1.0, 0.0, None]
+    assert scores["macro_f1"] == pytest.approx(0.5)  # over the two classes that have tiles
+
+
+def overlapping_splits():
+    """Blobs so wide that the settings of a sweep give different scores."""
+    return [a for seed in range(3) for a in blobs(30, seed=seed, spread=5.0)]
+
+
+def test_per_class_scores_are_those_of_the_chosen_setting():
+    splits = overlapping_splits()
+    y_test = splits[-1]
+    for result in (knn_eval(*splits, ks=(1, 5, 20)), linear_probe_eval(*splits, lrs=(1e-5, 0.1), iterations=50)):
+        assert len({r["test_acc"] for r in result["sweep"]}) > 1  # else this test could not tell the settings apart
+        for split in ("val", "test"):
+            # All classes have 30 tiles, so the mean of the per-class accuracies is the overall accuracy.
+            per_class = result["per_class"][split]
+            assert np.mean(per_class["accuracy"]) == pytest.approx(result[f"{split}_acc"])
+            assert np.mean(per_class["f1"]) == pytest.approx(result[f"{split}_macro_f1"])
+        assert len(result["per_class"]["test"]["f1"]) == y_test.max() + 1
+
+
+def test_the_new_scores_leave_the_sweep_as_it_was(splits, multilabel_splits):
+    s, m = splits, multilabel_splits
+    single = knn_eval(*s["train"], *s["valid"], *s["test"], ks=(1,))
+    multi = knn_eval_multilabel(*m["train"], *m["valid"], *m["test"], ks=(1,))
+    assert set(single["sweep"][0]) == {"hparam", "val_acc", "test_acc"}
+    assert set(multi["sweep"][0]) == {"hparam", "val_acc", "test_acc", "val_map", "test_map"}
+
+
+def test_multilabel_probes_report_macro_f1_and_per_class_scores(multilabel_splits):
+    s = multilabel_splits
+    args = (*s["train"], *s["valid"], *s["test"])
+    for result in (knn_eval_multilabel(*args, ks=(1,)), linear_probe_eval_multilabel(*args, lrs=(1.0,), iterations=300)):
+        assert result["test_macro_f1"] > 0.98
+        assert len(result["per_class"]["test"]["accuracy"]) == 3 and min(result["per_class"]["test"]["accuracy"]) > 0.95
 
 
 # --- multi-label loss scale ----------------------------------------------------

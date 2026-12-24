@@ -71,6 +71,8 @@ downloads its code and weights from GitHub); features go to `features/<task>/pan
     --features features/m-eurosat/dinov3_vitl16-dinov3_vitl16_pretrain_sat493m-eadcf0ff
 ```
 This writes `results/<task>/<features>.json` (full sweeps) and appends to `results/summary.csv`, next to the paper's number.
+Reported are accuracy and macro-F1, or micro-F1, mAP and macro-F1 with `--multilabel`. The JSON file also has the accuracy
+(recall) and F1 of each class.
 `--features-b <dir>` scores a second model's features together with the first, side by side, and
 `--standardise` z-scores every feature dimension on the train split first. Results of DINOv3 + Panopticon:
 [docs/results/panopticon-dinov3-fusion.md](docs/results/panopticon-dinov3-fusion.md).
