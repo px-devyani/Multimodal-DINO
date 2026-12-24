@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import torch
 
-from benchmarking.data_s2 import S2_LAYOUTS
+from benchmarking.data_s2 import MULTILABEL_TASKS, S2_LAYOUTS
 from benchmarking.panopticon import BAND_ORDER, S2_WAVELENGTHS_NM, GeoBenchS2Bands, task_bands
 from benchmarking.tests.test_data import FakeGeobenchDataset
 from benchmarking.tests.test_data_s2 import make_sample
@@ -238,7 +238,7 @@ def test_a_subset_holds_the_same_channels_as_the_all_band_item(task):
     """Pixels, statistics and wavelengths of a subset are the all-band ones, cut out."""
     n = len(task_bands(task))
     stats = (100.0 + np.arange(n), 10.0 + np.arange(n))  # another mean and std for every band
-    label = np.array([0, 1]) if task in ("m-bigearthnet", "benv2") else 3
+    label = np.array([0, 1]) if task in MULTILABEL_TASKS else 3
     samples = FakeGeobenchDataset([make_sample([0.1 + 0.05 * k for k in range(18)], label=label)])
     whole, rgb, nonrgb = (GeoBenchS2Bands(samples, task, *stats, size=8, bands=b) for b in ("all", "rgb", "nonrgb"))
 
