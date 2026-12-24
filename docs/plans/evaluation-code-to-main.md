@@ -46,14 +46,14 @@ results.
 
 ## Phases
 ### Phase 1: Build the branch
-- [ ] Before: Phase 2 of the evaluation plan is committed on `panopticon-fusion` and pushed.
-- [ ] Tests first: the existing tests move with their code; no new behaviour, so no new tests.
-- [ ] Changes: the table above, in four commits: CUDA and precision, monitor, probes and RGB-only option, documents.
-- [ ] Verify:
+- [x] Before: Phase 2 of the evaluation plan is committed on `panopticon-fusion` and pushed.
+- [x] Tests first: the existing tests move with their code; no new behaviour, so no new tests.
+- [x] Changes: the table above, in four commits: CUDA and precision, monitor, probes and RGB-only option, documents.
+- [x] Verify:
   - no Panopticon import or option in any Python file of the branch;
   - full suite on the Mac and on the server;
   - features of m-eurosat for the baseline and the finetuned model equal those made on `panopticon-fusion`.
-- [ ] Stop for review.
+- [x] Stop for review.
 
 ### Phase 2: Merge
 - [ ] Changes: merge into `main` and push, after an explicit go; then merge `main` into `panopticon-fusion` and push.
@@ -71,3 +71,11 @@ results.
    the branch before the merge.
 
 ## Progress log
+- **Phase 1 (2026-12-24): done, waiting for review.** Branch `evaluation-to-main`, three code commits and one for the
+  documents. No Python file on it mentions Panopticon. Full suite: 281 passed, 1 skipped, on the Mac and on the server.
+  The skipped test needs the network.
+  - m-eurosat features: the finetuned model's are bit-identical to the stored ones, with all bands and with RGB only.
+    The baseline's are bit-identical to those of `panopticon-fusion` with the same command. They differ from the stored
+    ones by up to 0.003 because those were made with batch size 64 and the default is 32.
+  - Deviation: one link in `finetuned-vs-dino-sentinel-tasks.md` pointed to a Panopticon plan that is not on `main`; it
+    is now plain text.
