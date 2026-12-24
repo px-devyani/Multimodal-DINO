@@ -16,7 +16,10 @@ update (less memory). The update is that of the whole batch except for KoLeo, wh
 Output in <out>/:
     checkpoint.pt  adapter tensors of the student and the teacher, optimiser state, step
     config.json    the settings of the run
-    log.jsonl      one line per training step, plus one line per hold-out check
+    log.jsonl      one line per training step, plus one line per hold-out check and per monitor check
+
+With --monitor-every the effective rank and, with --knn-dir, the kNN accuracy of the teacher's features are
+measured during the run (finetuning/monitor.py).
 
 With --mlflow-experiment the settings and the numbers of log.jsonl also go to MLflow (finetuning/tracking.py).
 
@@ -44,6 +47,7 @@ from torch.utils.data import DataLoader  # noqa: E402
 
 from finetuning.data import EXTRA_BANDS, MMEarthS2  # noqa: E402
 from finetuning.model import build_model, load_trainable_state_dict, trainable_state_dict  # noqa: E402
+from finetuning.monitor import KNN_TASKS, Monitor  # noqa: E402
 from finetuning.objective import anchor_distance, compute_loss, ema_update, sample_patch_masks  # noqa: E402
 from finetuning.tracking import NullTracker, start_run  # noqa: E402
 from misc.backbone import load_backbone  # noqa: E402
@@ -77,6 +81,10 @@ def parse_args(argv=None):
     p.add_argument("--anchor-weight", type=float, default=0.0, help="0 = the anchor is measured, not trained on")
     p.add_argument("--eval-every", type=int, default=100, help="steps between hold-out checks; 0 = never")
     p.add_argument("--eval-batches", type=int, default=8)
+    p.add_argument("--monitor-every", type=int, default=0, help="steps between effective-rank and kNN checks of the teacher, from step 0; 0 = never")
+    p.add_argument("--knn-dir", default=None, help="GEO-Bench folder .../classification_v1.0 for the kNN check; omit for effective rank only")
+    p.add_argument("--knn-task", default="m-so2sat", choices=KNN_TASKS)
+    p.add_argument("--knn-k", type=int, default=20, help="neighbours of the kNN check")
     p.add_argument("--save-every", type=int, default=100)
     p.add_argument("--workers", type=int, default=4)
     p.add_argument("--seed", type=int, default=0)
@@ -94,6 +102,12 @@ def parse_args(argv=None):
         p.error("--micro-batch must be 1 or more")
     if not 0 <= args.band_dropout <= 1:
         p.error("--band-dropout must be between 0 and 1")
+    if args.monitor_every < 0:
+        p.error("--monitor-every must be 0 or more")
+    if args.knn_dir and not args.monitor_every:
+        p.error("--knn-dir needs --monitor-every")
+    if args.knn_k < 1:
+        p.error("--knn-k must be 1 or more")
     if args.warmup is None:
         args.warmup = args.steps // 10
     return args
@@ -243,9 +257,23 @@ def main(argv=None):
             grid = (x.shape[2] // student.patch_size, x.shape[3] // student.patch_size)
             eval_masks.append(sample_patch_masks(x.shape[0], grid))
 
+    monitor = None
+    if args.monitor_every:
+        monitor = Monitor(args.data, args.device, args.knn_dir, args.knn_task, args.knn_k, args.workers)
+
     stop = args.steps if args.stop_at is None else min(args.stop_at, args.steps)
     step, began = start, time.time()
     with tracker, open(out / "log.jsonl", "a") as log:
+
+        def check_features(step: int) -> None:
+            result = monitor.measure(teacher)
+            log.write(json.dumps({"step": step, "monitor": result}) + "\n")
+            log.flush()
+            tracker.log_metrics(result, step, prefix="monitor/")
+            print({"step": step, "monitor": result})
+
+        if monitor and start == 0:
+            check_features(0)  # plain DINOv3 on RGB: the value the training starts from
         for x in loader:  # (B, 3 + 9, H, W): R, G, B, then the extra bands
             if step >= stop:
                 break
@@ -297,6 +325,8 @@ def main(argv=None):
                 log.write(json.dumps({"step": step, "holdout": result}) + "\n")
                 tracker.log_metrics(result, step, prefix="holdout/")
                 print({"step": step, "holdout": result})
+            if monitor and step % args.monitor_every == 0:
+                check_features(step)
             log.flush()
 
             if step % args.save_every == 0 or step == stop:

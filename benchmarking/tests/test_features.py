@@ -245,6 +245,36 @@ def test_adapter_features_use_all_bands_and_are_named_after_run_model_and_step(t
     assert not np.allclose(teacher_feats["cls"], student_feats["cls"], atol=1e-5)
 
 
+def test_adapter_on_rgb_only_sees_zero_extra_bands_and_gets_its_own_folder(tmp_path, monkeypatch):
+    import pytest
+
+    script = load_extract_script()
+    run, _, teacher = make_run(tmp_path)
+    sizes = {"train": 4, "valid": 2, "test": 3}
+    monkeypatch.setattr(script, "find_task", lambda *a: fake_eurosat_task(sizes))
+    out = tmp_path / "features"
+    common = ["--task", "m-eurosat", "--device", "cpu", "--size", "32", "--batch-size", "2", "--out", str(out)]
+    script.main([*common, "--adapter", str(run)])
+    script.main([*common, "--adapter", str(run), "--adapter-bands", "rgb"])
+
+    from benchmarking.data_s2 import GeoBenchS2
+    from finetuning.data import extra_band_stats
+
+    dataset = GeoBenchS2(fake_eurosat_task(sizes).get_dataset("test"), "m-eurosat", *extra_band_stats(tmp_path), size=32)
+    x = torch.stack([dataset[i][0] for i in range(3)])
+    x[:, 3:] = 0
+    with torch.no_grad():
+        want = teacher.forward_features(x)["x_norm_clstoken"]
+    rgb = load_features(out / "m-eurosat" / "run_a-teacher-step7-rgbonly-size32" / "test.npz")
+    every = load_features(out / "m-eurosat" / "run_a-teacher-step7-size32" / "test.npz")
+    np.testing.assert_allclose(rgb["cls"], want.numpy(), atol=1e-5)
+    np.testing.assert_array_equal(rgb["labels"], every["labels"])
+    assert not np.allclose(rgb["cls"], every["cls"], atol=1e-5)
+
+    with pytest.raises(SystemExit):
+        script.parse_args(["--task", "m-eurosat", "--fixed-rgb", "--adapter-bands", "rgb"])
+
+
 def test_fixed_rgb_runs_the_plain_backbone_on_the_finetuning_rgb(tmp_path, monkeypatch):
     import pytest
 
@@ -353,3 +383,22 @@ def test_size_and_window_are_in_the_feature_folder_name_except_at_the_default_si
         script.parse_args(["--task", "m-eurosat", "--size", "64", "--window", "24"])  # not a multiple of 16
     with pytest.raises(SystemExit):
         script.parse_args(["--task", "m-eurosat", "--size", "64", "--window", "48"])  # does not divide the size
+
+
+# ---- another model than DINOv3 (extract_fn) ----
+
+
+def test_extract_split_can_use_another_extract_function(tiny_backbone):
+    calls = []
+
+    def half_width(model, images):
+        calls.append(len(images))
+        return {"cls": images.mean(dim=(2, 3)), "patch_mean": images.amax(dim=(2, 3))}
+
+    images = TinyImages()
+    feats = extract_split(tiny_backbone, images, batch_size=2, device="cpu", extract_fn=half_width)
+
+    assert calls == [2, 2, 1]
+    np.testing.assert_allclose(feats["cls"], images.x.mean(dim=(2, 3)).numpy(), atol=1e-6)
+    np.testing.assert_allclose(feats["patch_mean"], images.x.amax(dim=(2, 3)).numpy(), atol=1e-6)
+    np.testing.assert_array_equal(feats["labels"], np.arange(5))

@@ -60,6 +60,8 @@ into `W` px windows, runs the model on each and averages the features (folder na
 ```
 Omit `--weights` for a random-init pipeline check. This writes `features/<task>/stats.json` and
 `features/<task>/<model>-<weights>/{train,valid,test}.npz`.
+`--adapter <run>` extracts a finetuned model's features from all Sentinel-2 bands; `--adapter-bands rgb` sets the
+extra bands to 0. `--fixed-rgb` is the baseline to compare with: plain DINOv3 on the same RGB.
 
 ## 4. Evaluate (kNN + linear probe)
 ```bash
@@ -67,6 +69,8 @@ Omit `--weights` for a random-init pipeline check. This writes `features/<task>/
     --features features/m-eurosat/dinov3_vitl16-dinov3_vitl16_pretrain_sat493m-eadcf0ff
 ```
 This writes `results/<task>/<features>.json` (full sweeps) and appends to `results/summary.csv`, next to the paper's number.
+`--features-b <dir>` scores a second model's features together with the first, side by side, and
+`--standardise` z-scores every feature dimension on the train split first.
 
 ## Finetuning data: MMEarth100k
 ```bash
@@ -104,6 +108,13 @@ kernel for the extra bands. At step 0 the model equals plain DINOv3 on RGB exact
   75 MB), `config.json`, and `log.jsonl` with one line per step. Every `--eval-every` steps a `holdout` line
   gives the loss on held-out regions and `extra_band_effect_*`: how much the features change when the extra
   bands are zeroed (0 = the extra bands are ignored).
+- `--monitor-every N` measures the teacher's last-layer features at step 0 and every N steps (`monitor` lines in
+  `log.jsonl`, `monitor/*` in MLflow; `finetuning/monitor.py`). `erank_cls` and `erank_patch`: effective rank of
+  the CLS and patch tokens on the hold-out tiles; a sharp fall means collapse. With
+  `--knn-dir <GEO-Bench>/classification_v1.0` also `knn_val_acc`, the kNN accuracy on m-so2sat's valid split
+  (`--knn-task`, `--knn-k`), and `erank_cls_knn` on its train tiles; kNN that stops rising means saturation.
+  Each erank also comes as `*_pct`, its percentage of the largest possible value (the feature dimension).
+  Compare effective ranks only within the same tiles and features. Off by default.
 - `--stop-at N` stops after step N so the run can be resumed later; `--help` lists all settings.
 
 Loading the finetuned model (the teacher's adapter is the one to use, as in DINO):
