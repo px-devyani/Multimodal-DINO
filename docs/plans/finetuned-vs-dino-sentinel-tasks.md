@@ -97,10 +97,10 @@ the monitor commit `b88267f`.
   `docs/results/finetuned-10ep-vs-dino.md`.
 
 ### Phase 3: TreeSatAI
-- [ ] Files: download 1.8 GB, check the split sizes (our earlier note and the paper differ), bands and labels.
-- [ ] Tests first: band order (B2, B3, B4, B8, B5, B6, B7, B8A, B11, B12, B1, B9); labels in the loader's class order.
-- [ ] Changes: `data_gb2.py`, `data_s2.py`.
-- [ ] Verify: full suite; the three rows.
+- [x] Files: download 1.8 GB, check the split sizes (our earlier note and the paper differ), bands and labels.
+- [x] Tests first: band order (B2, B3, B4, B8, B5, B6, B7, B8A, B11, B12, B1, B9); labels in the loader's class order.
+- [x] Changes: `data_gb2.py`, `data_s2.py`.
+- [x] Verify: full suite; the three rows.
 
 ### Phase 4: Segmentation support, GEO-Bench v1
 - [ ] Tests first: the finetuned input equals `GeoBenchS2`'s channel order and scaling; a missing band is 0; its first
@@ -167,3 +167,10 @@ the monitor commit `b88267f`.
   other two within noise. The extra bands add almost nothing. Details: [finetuned-10ep-vs-dino.md](../results/finetuned-10ep-vs-dino.md).
   - `ZeroExtraBands` went into `data_s2.py`, next to `RGBOnly`; the plan had only named `extract_features.py` for it.
   - Extraction took 12 minutes for ten jobs side by side, limited by reading tiles in one process per job.
+- **Phase 3 (2026-12-24): done.** Finetuned vs baseline: +7.1 linear, +10.0 kNN (micro-F1), from the
+  extra bands; the raw band averages do about as well. Split sizes are 4,000 / 1,000 / 2,000, as in our earlier note.
+  Full suite: 373 passed, 2 skipped on the server; 372 passed, 3 skipped on the Mac, which does not have the TreeSatAI
+  file.
+  - One file outside the plan, changed with approval: `test_panopticon.py` listed the multi-label tasks by name and now
+    uses `MULTILABEL_TASKS`.
+  - Added to the plan: a reference without a model, and a wider learning-rate grid. Both scripts are not in the repository.

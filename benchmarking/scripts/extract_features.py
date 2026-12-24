@@ -25,7 +25,7 @@ Features go to <out>/<task>/panopticon_vitb14-allbands/:
 --panopticon-bands rgb or nonrgb gives it only those bands, with the same statistics; the folder is then
 panopticon_vitb14-rgb/ or panopticon_vitb14-nonrgb/.
 
-A GEO-Bench-2 task (benv2) is read from --gb2-dir and only works with --adapter, --fixed-rgb or --panopticon.
+A GEO-Bench-2 task (benv2, treesatai) is read from --gb2-dir and only works with --adapter, --fixed-rgb or --panopticon.
 """
 
 import argparse
@@ -85,7 +85,7 @@ def parse_args(argv=None):
     p.add_argument("--panopticon-bands", default="all", choices=BAND_SUBSETS,
                    help="with --panopticon: every band of the task, only RGB, or every band but RGB")
     p.add_argument("--gb2-dir", type=Path, default=Path.home() / "dataset" / "geobench2",
-                   help="folder with the GEO-Bench-2 downloads (for --task benv2)")
+                   help="folder with the GEO-Bench-2 downloads (for --task benv2 or treesatai)")
     args = p.parse_args(argv)
     if args.task in GB2_TASKS and not (args.adapter or args.fixed_rgb or args.panopticon):
         p.error("a GEO-Bench-2 task needs --adapter, --fixed-rgb or --panopticon")

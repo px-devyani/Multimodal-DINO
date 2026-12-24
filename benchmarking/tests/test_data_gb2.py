@@ -9,14 +9,19 @@ import pytest
 import rasterio
 import torch
 
-from benchmarking.data_gb2 import BENV2_CLASSES, GB2_TASKS, BigEarthNetV2, find_gb2_task
+from benchmarking.data import SAT_MEAN, SAT_STD
+from benchmarking.data_gb2 import (
+    BENV2_CLASSES, GB2_TASKS, TREESATAI_CLASSES, BigEarthNetV2, TreeSatAI, find_gb2_task,
+)
 from benchmarking.data_s2 import MULTILABEL_TASKS, S2_LAYOUTS, GeoBenchS2
-from finetuning.data import EXTRA_BANDS
+from finetuning.data import EXTRA_BANDS, rgb_to_unit
 
 ROOT = Path(__file__).resolve().parents[2]
 NO_SCALING = (np.zeros(9), np.ones(9))
 BENV2_FILE = Path.home() / "dataset" / "geobench2" / GB2_TASKS["benv2"]
 BENV2_BYTES = 9_099_097_346  # size of the complete file
+TREESATAI_FILE = Path.home() / "dataset" / "geobench2" / GB2_TASKS["treesatai"]
+TREESATAI_BYTES = 1_771_492_601
 
 # The synthetic GeoTIFFs below carry no map coordinates.
 pytestmark = pytest.mark.filterwarnings("ignore::rasterio.errors.NotGeoreferencedWarning")
@@ -128,7 +133,53 @@ def test_extract_features_finds_geobench2_tasks_in_the_gb2_folder(benv2_file):
     assert len(task.get_dataset(split="test")) == 1
 
 
-# ---- the real download ----
+# ---- TreeSatAI: the same file layout, another band order and other labels ----
+
+
+@pytest.fixture
+def treesatai_file(tmp_path):
+    def tile(base):
+        aerial = geotiff(np.zeros((4, 8, 8), dtype=np.uint8))
+        s1 = geotiff(np.zeros((3, 8, 8), dtype=np.float32))
+        return tortilla([aerial, s1, geotiff(s2_tile(base))], {"tortilla:id": ["aerial", "s1", "s2"]})
+
+    path = tmp_path / GB2_TASKS["treesatai"]
+    path.parent.mkdir(parents=True)
+    path.write_bytes(tortilla(
+        [tile(1000), tile(2000), tile(3000)],
+        {
+            "tortilla:data_split": ["train", "validation", "test"],
+            # A genus can be listed twice, and with a share of 0; the GEO-Bench-2 loader counts it as present.
+            "species_labels": [["Pinus"], ["Tilia", "Cleared", "Tilia"], ["Abies"]],
+            "dist_labels": [[1.0], [0.6, 0.0, 0.4], [1.0]],
+        },
+    ))
+    return path
+
+
+def test_treesatai_labels_are_a_0_1_vector_over_the_15_classes_in_the_loader_order(treesatai_file):
+    label = TreeSatAI(treesatai_file, "valid")[0].label
+
+    assert len(TREESATAI_CLASSES) == 15 and list(TREESATAI_CLASSES) == sorted(TREESATAI_CLASSES)
+    assert label.shape == (15,) and label.dtype == np.int64 and label.max() == 1
+    assert [TREESATAI_CLASSES[i] for i in np.flatnonzero(label)] == ["Cleared", "Tilia"]
+
+
+def test_treesatai_bands_are_brought_from_their_stored_order_to_the_training_order(treesatai_file):
+    assert "treesatai" in MULTILABEL_TASKS
+    raw = find_gb2_task("treesatai", treesatai_file.parents[1]).get_dataset(split="valid")
+    x, label = GeoBenchS2(raw, "treesatai", *NO_SCALING, size=8)[0]
+
+    assert x.shape == (12, 8, 8) and label.sum() == 2
+    # Stored as B2 B3 B4 B8 B5 B6 B7 B8A B11 B12 B1 B9 = 2000, 2100, ... 3100.
+    unit = rgb_to_unit(np.array([2200, 2100, 2000], dtype=np.float32))
+    np.testing.assert_allclose(x[:3, 0, 0], (unit - np.array(SAT_MEAN)) / np.array(SAT_STD), rtol=1e-5)
+    assert dict(zip(EXTRA_BANDS, x[3:, 0, 0].tolist())) == {
+        "B1": 3000, "B5": 2400, "B6": 2500, "B7": 2600, "B8": 2300, "B8A": 2700, "B9": 3100, "B11": 2800, "B12": 2900,
+    }
+
+
+# ---- the real downloads ----
 
 
 @pytest.mark.filterwarnings("ignore")
@@ -150,3 +201,25 @@ def test_real_benv2_splits_bands_and_labels():
     assert 0.8 < mean["B9"] / mean["B8A"] < 1.25  # L2A: B9 is as bright as B8A
     assert mean["B1"] < mean["B5"] < mean["B6"] < mean["B7"]
     assert all(label.shape == (19,) and label.sum() >= 1 for _, label in items)
+
+
+@pytest.mark.filterwarnings("ignore")
+def test_real_treesatai_splits_bands_and_labels():
+    if not TREESATAI_FILE.is_file() or TREESATAI_FILE.stat().st_size != TREESATAI_BYTES:
+        pytest.skip("TreeSatAI (GEO-Bench-2) is not downloaded, or the download is incomplete")
+    sizes = {split: len(TreeSatAI(TREESATAI_FILE, split)) for split in ("train", "valid", "test")}
+    assert sizes == {"train": 4000, "valid": 1000, "test": 2000}
+
+    raw = TreeSatAI(TREESATAI_FILE, "train")
+    assert {name for names in raw.index["species_labels"] for name in names} == set(TREESATAI_CLASSES)
+    dataset = GeoBenchS2(raw, "treesatai", *NO_SCALING, size=16)
+    picks = np.linspace(0, len(raw) - 1, 30).astype(int)
+    items = [dataset[int(i)] for i in picks]
+    mean = dict(zip(EXTRA_BANDS, torch.stack([x[3:] for x, _ in items]).mean(dim=(0, 2, 3)).tolist()))
+
+    # Forest, L2A: dark in B1, a steep red edge, near-infrared bands alike, B9 as bright as B8A, B12 below B11.
+    assert 100 < mean["B1"] < mean["B5"] < mean["B6"] < mean["B7"] < 6000
+    assert 0.8 < mean["B8A"] / mean["B8"] < 1.25
+    assert 0.8 < mean["B9"] / mean["B8A"] < 1.25
+    assert mean["B12"] < 0.7 * mean["B11"]
+    assert all(label.shape == (15,) and label.sum() >= 1 for _, label in items)

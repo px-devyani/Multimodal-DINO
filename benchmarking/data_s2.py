@@ -43,10 +43,15 @@ S2_LAYOUTS = {
         1.0,
         {"B1": 0, "B2": 1, "B3": 2, "B4": 3, "B5": 4, "B6": 5, "B7": 6, "B8": 7, "B8A": 8, "B9": 9, "B11": 10, "B12": 11},
     ),
+    # GEO-Bench-2's TreeSatAI: L2A, all 12 bands, in the order of its source archive.
+    "treesatai": (
+        1.0,
+        {"B2": 0, "B3": 1, "B4": 2, "B8": 3, "B5": 4, "B6": 5, "B7": 6, "B8A": 7, "B11": 8, "B12": 9, "B1": 10, "B9": 11},
+    ),
 }
 
 # Tasks whose label is a 0/1 vector with one entry per class, not one class index.
-MULTILABEL_TASKS = frozenset({"m-bigearthnet", "benv2"})
+MULTILABEL_TASKS = frozenset({"m-bigearthnet", "benv2", "treesatai"})
 
 
 class GeoBenchS2(Dataset):
