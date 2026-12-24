@@ -99,3 +99,13 @@ def test_patch_targets_of_a_512_tile_with_other_channels(monkeypatch):
 
     assert targets.shape == (1, 32 * 32, 5) and names == ["R", "G", "B", "NIR", "NDVI"]
     np.testing.assert_allclose(targets[0, 0], [100, 50, 20, 300, 0.5])
+
+
+def test_cashew_tiles_have_no_b8a_and_25_dates_per_place():
+    """B8A is stored as a copy of B8, so it is left out. sample_<n>: 25 dates of one place follow each other."""
+    spec = DATASETS["m-cashew-plant"]
+
+    assert set(spec.names) == set(DATASETS[TASK].names) - {"B8A"}
+    assert spec.storage_index("B9") == 9 and spec.storage_index("B12") == 11 and spec.to_reflectance == 1.0
+    assert spec.place_of("sample_25") == spec.place_of("sample_49") != spec.place_of("sample_50")
+    assert spec.to_classes(np.arange(7)).tolist() == [IGNORE, 0, 1, 2, 3, 4, 5]

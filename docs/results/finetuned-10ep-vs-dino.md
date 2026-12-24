@@ -2,7 +2,8 @@
 
 - **Date:** 2026-12-24
 - **Plan:** [finetuned-vs-dino-sentinel-tasks.md](../plans/finetuned-vs-dino-sentinel-tasks.md)
-- **Status:** in progress. Done: classification (Phases 2 and 3). Open: segmentation.
+- **Status:** in progress. Done: classification (Phases 2 and 3), m-SA-crop-type and m-cashew-plant (Phase 4). Open:
+  CloudSEN12, Burn Scars, Fields of the World, PASTIS-R.
 
 ## Result so far: classification
 **The finetuned model is not better overall.** On the linear probe it is clearly better on two of six tasks, clearly
@@ -18,6 +19,11 @@ worse on two, and the same within noise on two.
 - **On the other five tasks the extra bands add almost nothing.** With them set to 0 the linear probe is the same (differences
   −0.3 to +1.1, every interval includes 0). The m-so2sat gain is there without them too (+3.5), so it comes from the
   finetuning of the RGB path, not from the bands. On m-so2sat the bands lower kNN by 4.0 points.
+
+## Result so far: segmentation
+**No gain on m-SA-crop-type:** −0.6 mIoU points on valid and −0.4 on test, both within noise. The extra bands add nothing
+(−0.2 / +0.2). The patch features are not clearly worse than before the finetuning, but nothing suggests they are better
+([below](#segmentation)).
 
 ## Models
 
@@ -94,6 +100,48 @@ The data as checked on the whole file: 4,000 / 1,000 / 2,000 tiles (the paper sa
 reflectance x 10,000, L2A judging by the brightness of B9. Two tiles are empty, one in train and one in
 valid; they are kept. The nearest train tile is at least 259 m from any test tile.
 
+## Segmentation
+A linear head on frozen patch tokens, mean of three seeds. Settings are picked on 20% of the train places. mIoU in %,
+valid / test.
+
+### m-SA-crop-type
+1,494 / 250 / 264 places in train / valid / test, 9 crop classes, all 12 bands.
+
+| Features | All pixels | Boundary | Interior |
+|---|---|---|---|
+| Baseline | 35.2 / 31.9 | 29.4 / 26.0 | 37.9 / 34.7 |
+| Finetuned | 34.6 / 31.6 | 29.0 / 25.8 | 37.2 / 34.2 |
+| Finetuned, RGB only | 34.8 / 31.4 | 29.2 / 25.8 | 37.4 / 33.9 |
+
+| Difference (points, 95% interval over places) | Valid | Test |
+|---|---|---|
+| Finetuned − baseline | −0.6 [−1.4, +0.2] | −0.4 [−1.2, +0.4] |
+| RGB only − baseline | −0.4 [−1.2, +0.3] | −0.6 [−1.2, +0.0] |
+| Extra bands (finetuned − RGB only) | −0.2 [−0.8, +0.5] | +0.2 [−0.5, +0.8] |
+
+- **Did the finetuning hurt the patch features?** `erank_patch` fell from 818 to 776. All four differences to the baseline
+  are negative but small, and each interval includes 0. A loss of more than about 1.4 points is unlikely, and so is a
+  gain of more than about 0.4. The one interval that excludes 0 is RGB only on interior test pixels, −0.7 [−1.5, −0.0].
+- **The extra bands hold information this model does not use.** Joining Panopticon to the same DINOv3 tokens gave +2.3 / +2.5
+  points on the same tiles, most of it from the bands
+  (`dino-panopticon-feature-diagnosis.md`, branch `panopticon-fusion`).
+- **This task needs a model, unlike TreeSatAI:** the 12 raw band averages of each patch give 15.0 / 15.0, RGB alone 4.9 / 6.1.
+- **The baseline reproduces the earlier run** (35.1 / 31.9).
+- **The head's settings do not decide it.** Every feature set picked the corner of the grid (learning rate 0.01, weight decay
+  1.0). With rates up to 0.3 and decay up to 10 each picks the same setting again.
+
+### m-cashew-plant: not reliable
+Both test places are also in the training tiles, on the same dates, and only two places are tested. B8A is a copy of B8 in
+the files, so the finetuned model gets 0 for it. Kept out of the conclusions.
+
+| Features | All pixels | Boundary | Interior |
+|---|---|---|---|
+| Baseline | 34.2 / 24.9 | 25.1 / 19.8 | 52.4 / 40.9 |
+| Finetuned | 34.1 / 25.3 | 25.1 / 20.4 | 51.9 / 42.0 |
+| Finetuned, RGB only | 33.9 / 25.1 | 24.9 / 20.4 | 51.6 / 40.1 |
+
+Finetuned − baseline: −0.2 [−1.0, +0.6] on valid (16 places), +0.4 on test (no interval from 2 places).
+
 ## Compared with the 2,000-step run A9
 A9 is from [ablation-results.md](ablation-results.md). It also used batch 16 instead of 64, so this is not a test of
 training length alone.
@@ -117,11 +165,12 @@ The benchmark's kNN also uses other features than the monitor: the CLS token joi
 ## How to read the numbers
 - **The baseline reproduces the earlier scores** within 0.11 points (m-so2sat kNN 46.04, before 46.15).
 - **One training run.** The intervals cover the test tiles, not another training seed.
-- **36 differences were tested,** so one or two intervals can exclude 0 by chance.
+- **36 classification differences were tested,** so one or two intervals can exclude 0 by chance.
 - **"RGB only" is not a model trained on RGB.** It was finetuned with 12 bands and sees 3.
 - **Missing bands:** m-so2sat has no B1 and B9, m-brick-kiln no B6 and B9. They are 0 for the finetuned model.
 - On m-bigearthnet and in one run each of m-so2sat, m-brick-kiln the linear probe picked the highest learning rate of the
   grid for some seeds (m-bigearthnet: 2 of 9 runs).
 
 Features: `features/gpu-fullprecision/<task>/`, probes: `results/phase2-10ep/` and `results/phase3-10ep/` on the GPU server (not in git). The
-bootstrap script is not in the repository.
+classification bootstrap script is not in the repository. Segmentation: `features/segmentation/<task>/`,
+`results/phase4-10ep/`, made with `diagnose_segmentation.py --features` and `compare_segmentation.py`.

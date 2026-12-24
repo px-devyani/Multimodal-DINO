@@ -17,7 +17,11 @@ from torch.utils.data import DataLoader, Dataset
 
 from benchmarking.data import SAT_MEAN, SAT_STD
 from benchmarking.dataset_specs import DATASETS, DINO_PATCH, IGNORE
-from finetuning.data import NO_DATA, rgb_to_unit
+from finetuning.data import EXTRA_BANDS, NO_DATA, rgb_to_unit
+
+SPLITS = ("train", "valid", "test")
+EVAL_SPLITS = ("valid", "test")
+HEAD_SETTINGS = tuple((lr, decay) for lr in (1e-3, 3e-3, 1e-2) for decay in (0.01, 1.0))
 
 
 # --- samples ----------------------------------------------------------------
@@ -53,16 +57,22 @@ class SegmentationTiles(Dataset):
     """Wrap a geobench segmentation dataset that DATASETS describes.
 
     Returns (image (C, size, size), mask uint8 (H, W) at the stored resolution, place). bands: DatasetSpec.select.
-    "fixedrgb" is DINOv3's input: RGB on the fixed scale of the finetuning. The others are Panopticon's: every band
-    z-scored with mean and std, which always hold one value for each band of the description. chn_ids: the bands' codes.
+    "fixedrgb" is DINOv3's input: RGB on the fixed scale of the finetuning. "finetuned" is a finetuned model's: the same
+    RGB, then finetuning.data.EXTRA_BANDS z-scored with mean and std, one value for each of these bands (MMEarth's
+    statistics); a band the dataset lacks is zero, and in "finetuned-rgb" all of them are. The others are Panopticon's:
+    every band z-scored with mean and std, which always hold one value for each band of the description. chn_ids: the
+    bands' codes.
     """
 
     def __init__(self, geobench_dataset, task: str, mean=None, std=None, *, size: int, bands: str = "all"):
         self.ds, self.task, self.size, self.spec = geobench_dataset, task, size, DATASETS[task]
-        self.fixed_rgb = bands == "fixedrgb"
-        self.bands = self.spec.select(bands)
-        if not self.fixed_rgb:
-            keep = [self.spec.names.index(band) for band in self.bands]
+        self.finetuned = bands in ("finetuned", "finetuned-rgb")
+        self.fixed_rgb = self.finetuned or bands == "fixedrgb"
+        self.bands = self.spec.select("fixedrgb" if self.finetuned else bands)
+        self.extra = tuple(band for band in EXTRA_BANDS if band in self.spec.names and bands == "finetuned")
+        self.extra_rows = [EXTRA_BANDS.index(band) for band in self.extra]
+        if bands != "fixedrgb":
+            keep = self.extra_rows if self.finetuned else [self.spec.names.index(band) for band in self.bands]
             self.mean = np.asarray(mean, dtype=np.float32)[keep, None, None]
             self.std = np.asarray(std, dtype=np.float32)[keep, None, None]
         self.chn_ids = torch.tensor(self.spec.codes(self.bands), dtype=torch.float32)
@@ -76,14 +86,32 @@ class SegmentationTiles(Dataset):
         if self.fixed_rgb:
             x = (rgb_to_unit(raw) - np.float32(SAT_MEAN)[:, None, None]) / np.float32(SAT_STD)[:, None, None]
         else:
-            x = (raw - self.mean) / self.std
-            x[raw == NO_DATA] = 0.0  # the band's mean, as in classification
+            x = self._z_scored(raw)
+        if self.finetuned:
+            extra = np.zeros((len(EXTRA_BANDS), *x.shape[1:]), dtype=np.float32)
+            if self.extra:
+                extra[self.extra_rows] = self._z_scored(raw_bands(sample, self.task, self.extra))
+            x = np.concatenate([x, extra])
         x = F.interpolate(
             torch.from_numpy(x)[None], size=(self.size, self.size), mode="bilinear", antialias=True, align_corners=False
         )[0]
 
         mask = self.spec.to_classes(np.asarray(sample.label.data))
         return x, torch.from_numpy(mask), self.spec.place_of(sample.sample_name)
+
+    def _z_scored(self, raw: np.ndarray) -> np.ndarray:
+        x = (raw - self.mean) / self.std
+        x[raw == NO_DATA] = 0.0  # the band's mean, as in classification
+        return x
+
+
+def load_labels(folder: Path) -> dict:
+    """{split: {"masks": (N, H, W), "places": (N,)}} from the cached labels of a task."""
+    labels = {}
+    for split in SPLITS:
+        with np.load(folder / "labels" / f"{split}.npz") as saved:
+            labels[split] = {"masks": saved["masks"], "places": saved["places"]}
+    return labels
 
 
 # --- patch tokens -----------------------------------------------------------
@@ -231,6 +259,41 @@ def mean_iou(confusion):
     return np.nanmean(iou_per_class(confusion), axis=-1)
 
 
+# --- one feature set, from tokens to predictions -----------------------------
+
+
+def fit_and_predict(
+    name: str, tokens_of, labels: dict, n_classes: int, epochs: int, seeds, device: str
+) -> tuple[dict, dict]:
+    """tokens_of(split): a feature set's (N, h, w, D) tokens. Settings are picked on a share of the train places,
+    then one head per seed is trained on all of them.
+
+    Returns ({split: (seeds, N, H, W) predicted classes}, the chosen settings and their holdout scores)."""
+    size = labels["train"]["masks"].shape[-1]
+    tokens = torch.from_numpy(tokens_of("train")).to(device)
+    masks = torch.from_numpy(labels["train"]["masks"]).to(device)
+    holdout = holdout_places(labels["train"]["places"], seed=0)
+    fit_rows, holdout_rows = (torch.from_numpy(np.nonzero(rows)[0]).to(device) for rows in (~holdout, holdout))
+
+    scores = []
+    fit_tokens, fit_masks, holdout_tokens = tokens[fit_rows], masks[fit_rows], tokens[holdout_rows]
+    for lr, decay in HEAD_SETTINGS:
+        head = train_head(fit_tokens, fit_masks, n_classes, lr, decay, epochs, seed=0)
+        pred = predict_masks(head, holdout_tokens, size).cpu().numpy()
+        confusion = tile_confusions(pred, labels["train"]["masks"][holdout], n_classes).sum(axis=0)
+        scores.append(100 * float(mean_iou(confusion)))
+    del fit_tokens, fit_masks, holdout_tokens
+    lr, decay = HEAD_SETTINGS[int(np.argmax(scores))]
+
+    heads = [train_head(tokens, masks, n_classes, lr, decay, epochs, seed) for seed in seeds]
+    predictions = {}
+    for split in EVAL_SPLITS:
+        x = torch.from_numpy(tokens_of(split)).to(device)
+        predictions[split] = np.stack([predict_masks(head, x, size).cpu().numpy() for head in heads])
+    print(f"{name}: lr {lr}, weight decay {decay}, holdout mIoU {max(scores):.1f}", flush=True)
+    return predictions, {"lr": lr, "weight_decay": decay, "holdout_miou": dict(zip(map(str, HEAD_SETTINGS), scores))}
+
+
 # --- differences between two models -----------------------------------------
 
 
@@ -301,3 +364,16 @@ def patch_targets(geobench_dataset, task: str, workers: int = 4) -> tuple[np.nda
         a, b = (bands[..., [spec.names.index(band)]] for band in pair)
         indices.append((a - b) / np.maximum(a + b, 1))
     return np.concatenate([bands, *indices], axis=2), [*spec.names, *spec.indices]
+
+
+# --- tables ------------------------------------------------------------------
+
+
+def cell(d: dict) -> str:
+    """Difference with its interval, bold if that excludes 0."""
+    text = f"{d['diff']:+.1f} [{d['low']:+.1f}, {d['high']:+.1f}]"
+    return f"**{text}**" if d["low"] > 0 or d["high"] < 0 else text
+
+
+def table(header: list[str], rows: list[list[str]]) -> str:
+    return "\n".join("| " + " | ".join(line) + " |" for line in [header, ["---"] * len(header), *rows])

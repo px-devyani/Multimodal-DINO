@@ -19,6 +19,10 @@ Example (--features dino, or Panopticon on all, rgb or nonrgb bands):
         --weights weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
     python benchmarking/scripts/diagnose_segmentation.py --features all
     python benchmarking/scripts/diagnose_segmentation.py --diagnose
+
+--features adapter extracts a finetuned model's tokens (folder written by finetuning/scripts/train.py), for
+benchmarking/scripts/compare_segmentation.py. --adapter-bands rgb sets its extra bands to 0:
+    python benchmarking/scripts/diagnose_segmentation.py --features adapter --adapter weights/finetuned/<run>
 """
 
 import argparse
@@ -38,16 +42,15 @@ from torch.utils.data import DataLoader  # noqa: E402
 from benchmarking.complementarity import class_owner, error_overlap, fit_ridge, total_r2  # noqa: E402
 from benchmarking.dataset_specs import DATASETS, IGNORE, DatasetSpec  # noqa: E402
 from benchmarking.panopticon import load_panopticon  # noqa: E402
-from benchmarking.scripts.extract_features import find_task  # noqa: E402
+from benchmarking.scripts.extract_features import find_task, load_adapted  # noqa: E402
 from benchmarking.segmentation import (  # noqa: E402
-    SegmentationTiles, bootstrap_iou, bootstrap_r2,
-    dino_tokens, holdout_places, iou_per_class, load_or_compute_band_stats, mean_iou, panopticon_tokens,
-    patch_targets, pixel_groups, predict_masks, raw_bands, tile_confusions, train_head,
+    EVAL_SPLITS, SPLITS, SegmentationTiles, bootstrap_iou, bootstrap_r2, cell, dino_tokens, fit_and_predict,
+    iou_per_class, load_labels, load_or_compute_band_stats, mean_iou, panopticon_tokens, patch_targets, pixel_groups,
+    raw_bands, table, tile_confusions,
 )
+from finetuning.data import extra_band_stats  # noqa: E402
 from misc.backbone import default_device, load_backbone, use_full_precision_convolutions  # noqa: E402
 
-SPLITS = ("train", "valid", "test")
-EVAL_SPLITS = ("valid", "test")
 DINO_FEATURES = "dinov3_vitl16-dinov3_vitl16_pretrain_sat493m-eadcf0ff"
 PANOPTICON_TAGS = {
     "all": "panopticon_vitb14-allbands", "rgb": "panopticon_vitb14-rgb", "nonrgb": "panopticon_vitb14-nonrgb",
@@ -64,7 +67,6 @@ COMPARISONS = (
     ("dino", "dino+rgb"), ("dino+rgb", "dino+all"), ("dino+all", "dino+nonrgb"),
 )
 CLASS_COMPARISONS = (("dino", "all"), ("dino", "dino+all"), ("all", "dino+all"))
-HEAD_SETTINGS = tuple((lr, decay) for lr in (1e-3, 3e-3, 1e-2) for decay in (0.01, 1.0))
 SPECTRAL_SETS = ("dino", "rgb", "nonrgb", "all", "dino+all")
 SPECTRAL_COMPARISONS = (("dino", "all"), ("dino", "rgb"))
 PATCHES_PER_TILE = 32  # for fitting the spectral ridge
@@ -74,11 +76,15 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--task", default="m-SA-crop-type", choices=tuple(DATASETS))
     step = p.add_mutually_exclusive_group(required=True)
-    step.add_argument("--features", choices=("dino", "all", "rgb", "nonrgb"),
-                      help="extract: DINOv3 on RGB, or Panopticon on these bands")
+    step.add_argument("--features", choices=("dino", "all", "rgb", "nonrgb", "adapter"),
+                      help="extract: DINOv3 on RGB, Panopticon on these bands, or a finetuned model")
     step.add_argument("--diagnose", action="store_true", help="compare the extracted features")
     p.add_argument("--benchmark-dir", default=None, help="defaults to $GEO_BENCH_DIR/segmentation_v1.0")
     p.add_argument("--weights", default=None, help="DINOv3 weights, with --features dino")
+    p.add_argument("--adapter", type=Path, default=None, help="finetuned run folder, with --features adapter")
+    p.add_argument("--which", default="teacher", choices=("teacher", "student"), help="with --features adapter")
+    p.add_argument("--adapter-bands", default="all", choices=("all", "rgb"),
+                   help="with --features adapter: every band, or RGB with the extra bands set to 0")
     p.add_argument("--model", default="dinov3_vitl16")
     p.add_argument("--device", default=default_device())
     p.add_argument("--batch-size", type=int, default=32)
@@ -93,6 +99,10 @@ def parse_args(argv=None):
     args = p.parse_args(argv)
     if (args.features == "dino") != (args.weights is not None):
         p.error("--weights goes with --features dino, and only with it")
+    if (args.features == "adapter") != (args.adapter is not None):
+        p.error("--adapter goes with --features adapter, and only with it")
+    if args.adapter_bands != "all" and not args.adapter:
+        p.error("--adapter-bands only applies to --features adapter")
     return args
 
 
@@ -118,6 +128,12 @@ def extract_all_splits(task, folder: Path, args):
         tag = dino_tag(f"{args.model}-{Path(args.weights).stem}", spec)
         options = {"size": spec.dino_size, "bands": "fixedrgb"}
         model = load_backbone(args.model, weights=args.weights, device=args.device)
+    elif args.features == "adapter":
+        model, config, step = load_adapted(args.adapter, args.which, args.device)
+        rgb_only = args.adapter_bands == "rgb"
+        tag = f"{args.adapter.name}-{args.which}-step{step}" + ("-rgbonly" if rgb_only else "") + f"-size{spec.dino_size}"
+        mean, std = extra_band_stats(config["data"])
+        options = {"mean": mean, "std": std, "size": spec.dino_size, "bands": "finetuned-rgb" if rgb_only else "finetuned"}
     else:
         tag = PANOPTICON_TAGS[args.features]
         mean, std = load_or_compute_band_stats(
@@ -132,7 +148,7 @@ def extract_all_splits(task, folder: Path, args):
             print(f"[{args.task}] {split}: already at {path}")
             continue
         dataset = SegmentationTiles(task.get_dataset(split=split), args.task, **options)
-        tokens_of = functools.partial(dino_tokens, model) if args.features == "dino" else \
+        tokens_of = functools.partial(dino_tokens, model) if args.features in ("dino", "adapter") else \
             functools.partial(panopticon_tokens, model, chn_ids=dataset.chn_ids)
         tokens, masks, places = extract_tokens(dataset, tokens_of, args)
 
@@ -161,33 +177,6 @@ def load_tokens(folder: Path, feature_set: str, split: str, args) -> np.ndarray:
     """(N, grid, grid, D) float16; joined sets are the two models' tokens side by side."""
     tags = dict(zip(("dino", *PANOPTICON_TAGS), feature_tags(args.task, args.dino_features)))
     return np.concatenate([np.load(folder / tags[part] / f"{split}.npy") for part in feature_set.split("+")], axis=3)
-
-
-def fit_and_predict(folder: Path, feature_set: str, labels: dict, n_classes: int, args) -> tuple[dict, dict]:
-    """({split: (seeds, N, H, W) predicted classes}, the chosen settings and their holdout scores)."""
-    size = labels["train"]["masks"].shape[-1]
-    tokens = torch.from_numpy(load_tokens(folder, feature_set, "train", args)).to(args.device)
-    masks = torch.from_numpy(labels["train"]["masks"]).to(args.device)
-    holdout = holdout_places(labels["train"]["places"], seed=0)
-    fit_rows, holdout_rows = (torch.from_numpy(np.nonzero(rows)[0]).to(args.device) for rows in (~holdout, holdout))
-
-    scores = []
-    fit_tokens, fit_masks, holdout_tokens = tokens[fit_rows], masks[fit_rows], tokens[holdout_rows]
-    for lr, decay in HEAD_SETTINGS:
-        head = train_head(fit_tokens, fit_masks, n_classes, lr, decay, args.epochs, seed=0)
-        pred = predict_masks(head, holdout_tokens, size).cpu().numpy()
-        confusion = tile_confusions(pred, labels["train"]["masks"][holdout], n_classes).sum(axis=0)
-        scores.append(100 * float(mean_iou(confusion)))
-    del fit_tokens, fit_masks, holdout_tokens
-    lr, decay = HEAD_SETTINGS[int(np.argmax(scores))]
-
-    heads = [train_head(tokens, masks, n_classes, lr, decay, args.epochs, seed) for seed in args.seeds]
-    predictions = {}
-    for split in EVAL_SPLITS:
-        x = torch.from_numpy(load_tokens(folder, feature_set, split, args)).to(args.device)
-        predictions[split] = np.stack([predict_masks(head, x, size).cpu().numpy() for head in heads])
-    print(f"{feature_set}: lr {lr}, weight decay {decay}, holdout mIoU {max(scores):.1f}", flush=True)
-    return predictions, {"lr": lr, "weight_decay": decay, "holdout_miou": dict(zip(map(str, HEAD_SETTINGS), scores))}
 
 
 def compare_heads(predictions: dict, labels: dict, n_classes: int, args) -> dict:
@@ -352,16 +341,6 @@ def draw_maps(path: Path, folder: Path, task, labels: dict, predictions: dict, a
     plt.close(fig)
 
 
-def cell(d: dict) -> str:
-    """Difference with its interval, bold if that excludes 0."""
-    text = f"{d['diff']:+.1f} [{d['low']:+.1f}, {d['high']:+.1f}]"
-    return f"**{text}**" if d["low"] > 0 or d["high"] < 0 else text
-
-
-def table(header: list[str], rows: list[list[str]]) -> str:
-    return "\n".join("| " + " | ".join(line) + " |" for line in [header, ["---"] * len(header), *rows])
-
-
 def to_markdown(result: dict, task: str) -> str:
     names, groups = DATASETS[task].class_names, list(result["group_share"]["valid"])
     title = {f"{b} - {a}": f"{NAMES[b]} − {NAMES[a]}" for a, b in (*COMPARISONS, *SPECTRAL_COMPARISONS)}
@@ -401,15 +380,13 @@ def to_markdown(result: dict, task: str) -> str:
 
 
 def diagnose(task, folder: Path, args):
-    labels = {}
-    for split in SPLITS:
-        with np.load(folder / "labels" / f"{split}.npz") as saved:
-            labels[split] = {"masks": saved["masks"], "places": saved["places"]}
+    labels = load_labels(folder)
     n_classes = len(DATASETS[args.task].class_names)
 
     predictions, settings = {}, {}
     for s in FEATURE_SETS:
-        predictions[s], settings[s] = fit_and_predict(folder, s, labels, n_classes, args)
+        predictions[s], settings[s] = fit_and_predict(
+            s, functools.partial(load_tokens, folder, s, args=args), labels, n_classes, args.epochs, args.seeds, args.device)
     result = {"settings": settings, "seeds": list(args.seeds), "epochs": args.epochs}
     result |= compare_heads(predictions, labels, n_classes, args)
     print("heads compared", flush=True)

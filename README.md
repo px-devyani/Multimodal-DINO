@@ -79,6 +79,11 @@ What each model contributes, for classification (`diagnose_features.py`) and for
 linear head on patch tokens (`diagnose_segmentation.py`, m-SA-crop-type):
 [docs/results/dino-panopticon-feature-diagnosis.md](docs/results/dino-panopticon-feature-diagnosis.md).
 
+A finetuned model on segmentation: `diagnose_segmentation.py --task <task> --features adapter --adapter <run>` extracts its
+patch tokens (`--adapter-bands rgb`: extra bands at 0), `--features dino` those of the DINOv3 it started from, and
+`compare_segmentation.py` compares such token folders (mIoU, 95% intervals over places). Results:
+[docs/results/finetuned-10ep-vs-dino.md](docs/results/finetuned-10ep-vs-dino.md).
+
 ## Finetuning data: MMEarth100k
 ```bash
 .venv/bin/python finetuning/scripts/download_mmearth.py                      # 48 GB -> data/mmearth/data_100k_v001/

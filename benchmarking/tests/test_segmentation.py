@@ -1,6 +1,8 @@
 """Segmentation samples, patch tokens and IoU, on made-up tiles."""
 
+import dataclasses
 import json
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -10,11 +12,13 @@ from geobench.dataset import Band, Sample, SegmentationClasses, sentinel2_13_ban
 
 from benchmarking import segmentation as seg
 from benchmarking.data import SAT_MEAN, SAT_STD
+from benchmarking.data_s2 import S2_LAYOUTS, GeoBenchS2
 from benchmarking.dataset_specs import DATASETS
 from benchmarking.panopticon import S2_WAVELENGTHS_NM
 from benchmarking.tests.test_data import FakeGeobenchDataset
+from benchmarking.tests.test_features import make_run
 from benchmarking.tests.test_probes import load_script
-from finetuning.data import rgb_to_unit
+from finetuning.data import EXTRA_BANDS, rgb_to_unit
 
 TASK = "m-SA-crop-type"
 BANDS = 12
@@ -65,6 +69,50 @@ def test_dino_gets_rgb_on_the_fixed_scale():
     rgb = np.array([13, 12, 11], dtype=np.float32) * 10_000 / 255
     np.testing.assert_allclose(x[:, 0, 0], (rgb_to_unit(rgb) - np.array(SAT_MEAN)) / np.array(SAT_STD), rtol=1e-4)
     assert x.shape == (3, 8, 8)
+
+
+def random_tile():
+    """13 random channels with a few pixels without data, and a mask."""
+    rng = np.random.default_rng(0)
+    return make_tile(rng.integers(0, 234, size=(13, 32, 32)), rng.integers(0, 10, size=(32, 32)))
+
+
+EXTRA_STATS = (1500.0 + 100 * np.arange(9), 800.0 + 10 * np.arange(9))
+
+
+def test_the_finetuned_model_gets_the_classification_input_of_the_same_bands(monkeypatch):
+    """Channel order, scale, z-scoring, missing pixels and resizing as in GeoBenchS2, bit for bit."""
+    storage = {band: DATASETS[TASK].storage_index(band) for band in DATASETS[TASK].names}
+    monkeypatch.setitem(S2_LAYOUTS, TASK, (DATASETS[TASK].to_reflectance, storage))
+    tile = random_tile()
+    want, _ = GeoBenchS2([SimpleNamespace(bands=tile.bands, label=0)], TASK, *EXTRA_STATS, size=48)[0]
+    x, y, _ = seg.SegmentationTiles(FakeGeobenchDataset([tile]), TASK, *EXTRA_STATS, size=48, bands="finetuned")[0]
+
+    assert x.shape == (12, 48, 48) and y.shape == (32, 32)
+    assert torch.equal(x, want)
+
+
+def test_the_finetuned_input_starts_with_the_baselines_and_rgb_only_has_nothing_else():
+    tiles = FakeGeobenchDataset([random_tile()])
+    baseline = seg.SegmentationTiles(tiles, TASK, size=32, bands="fixedrgb")[0][0]
+    every = seg.SegmentationTiles(tiles, TASK, *EXTRA_STATS, size=32, bands="finetuned")[0][0]
+    rgb_only = seg.SegmentationTiles(tiles, TASK, *EXTRA_STATS, size=32, bands="finetuned-rgb")[0][0]
+
+    assert torch.equal(every[:3], baseline) and torch.equal(rgb_only[:3], baseline)
+    assert every[3:].abs().sum() > 0 and rgb_only.shape == (12, 32, 32) and not rgb_only[3:].any()
+
+
+def test_a_band_the_dataset_lacks_is_zero_for_the_finetuned_model(monkeypatch):
+    spec = DATASETS[TASK]
+    without = dataclasses.replace(spec, channels=tuple(c for c in spec.channels if c.name != "B6"))
+    tiles = FakeGeobenchDataset([random_tile()])
+    whole = seg.SegmentationTiles(tiles, TASK, *EXTRA_STATS, size=32, bands="finetuned")[0][0]
+    monkeypatch.setitem(DATASETS, "no-b6", without)
+    x = seg.SegmentationTiles(tiles, "no-b6", *EXTRA_STATS, size=32, bands="finetuned")[0][0]
+
+    b6 = 3 + EXTRA_BANDS.index("B6")
+    others = [k for k in range(12) if k != b6]
+    assert not x[b6].any() and whole[b6].any() and torch.equal(x[others], whole[others])
 
 
 def test_no_data_label_becomes_ignore_and_classes_start_at_zero():
@@ -136,6 +184,22 @@ def test_the_real_dino_backbone_gives_16_x_16_tokens_at_256(tiny_backbone):
     assert seg.dino_tokens(tiny_backbone, torch.rand(1, 3, 256, 256)).shape == (1, 16, 16, 384)
 
 
+def test_an_untrained_adapter_gives_the_baselines_tokens(tiny_backbone):
+    """At step 0 the extra bands and LoRA add nothing, so any later difference comes from the finetuning."""
+    import copy
+
+    from finetuning.model import build_model
+
+    tiles = FakeGeobenchDataset([random_tile()])
+    baseline = seg.SegmentationTiles(tiles, TASK, size=64, bands="fixedrgb")[0][0][None]
+    every = seg.SegmentationTiles(tiles, TASK, *EXTRA_STATS, size=64, bands="finetuned")[0][0][None]
+    want = seg.dino_tokens(tiny_backbone, baseline)
+    adapted = build_model(copy.deepcopy(tiny_backbone), n_extra=9, lora_blocks=range(2))
+
+    assert want.shape == (1, 4, 4, 384)
+    torch.testing.assert_close(seg.dino_tokens(adapted, every), want, atol=1e-5, rtol=0)
+
+
 # ---- IoU ----
 
 
@@ -178,6 +242,29 @@ def test_script_caches_tokens_masks_and_places(tmp_path, monkeypatch):
     assert labels["masks"].shape == (3, 256, 256) and labels["masks"][:, 0, 0].tolist() == [seg.IGNORE, 0, 1]
     assert labels["places"][0] == labels["places"][1] != labels["places"][2]
     assert json.loads((folder / "panopticon_band_stats.json").read_text())["bands"][:3] == ["B4", "B3", "B2"]
+
+
+def test_script_caches_a_finetuned_runs_tokens_with_all_bands_and_with_rgb_only(tmp_path, monkeypatch):
+    from finetuning.data import extra_band_stats
+
+    script = load_script("diagnose_segmentation")
+    run, _, teacher = make_run(tmp_path)
+    tiles = FakeGeobenchDataset([make_tile([checker() % 200 + k for k in range(13)], np.ones((256, 256)))])
+    monkeypatch.setattr(script, "find_task", lambda *a: type("T", (), {"get_dataset": lambda self, split: tiles})())
+    common = ["--features", "adapter", "--adapter", str(run), "--device", "cpu", "--workers", "0", "--out", str(tmp_path)]
+    script.main(common)
+    script.main([*common, "--adapter-bands", "rgb"])
+
+    folder = tmp_path / "segmentation" / TASK
+    for tag, bands in (("run_a-teacher-step7-size256", "finetuned"), ("run_a-teacher-step7-rgbonly-size256", "finetuned-rgb")):
+        x = seg.SegmentationTiles(tiles, TASK, *extra_band_stats(tmp_path), size=256, bands=bands)[0][0][None]
+        want = seg.dino_tokens(teacher, x).numpy().astype(np.float16)
+        np.testing.assert_allclose(np.load(folder / tag / "test.npy"), want, atol=2e-3)
+
+    for wrong in (["--features", "adapter"], ["--features", "all", "--adapter", str(run)],
+                  ["--features", "all", "--adapter-bands", "rgb"]):
+        with pytest.raises(SystemExit):
+            script.parse_args(wrong)
 
 
 # ---- the diagnosis: head, regions, bootstrap ----

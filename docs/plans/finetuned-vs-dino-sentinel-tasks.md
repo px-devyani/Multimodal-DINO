@@ -103,11 +103,11 @@ the monitor commit `b88267f`.
 - [x] Verify: full suite; the three rows.
 
 ### Phase 4: Segmentation support, GEO-Bench v1
-- [ ] Tests first: the finetuned input equals `GeoBenchS2`'s channel order and scaling; a missing band is 0; its first
+- [x] Tests first: the finetuned input equals `GeoBenchS2`'s channel order and scaling; a missing band is 0; its first
   three channels equal the baseline's input; with an untrained adapter the tokens equal the baseline's; the comparison
   is 0 for identical feature sets and positive for a better one.
-- [ ] Changes: `segmentation.py`, `diagnose_segmentation.py`, `compare_segmentation.py`.
-- [ ] Verify: full suite; m-SA-crop-type and m-cashew-plant, three rows each.
+- [x] Changes: `segmentation.py`, `diagnose_segmentation.py`, `compare_segmentation.py`.
+- [x] Verify: full suite; m-SA-crop-type and m-cashew-plant, three rows each.
 
 ### Phase 5: CloudSEN12
 - [ ] Files: download, check bands, processing level, scale, labels and overlap between splits; record in
@@ -174,3 +174,12 @@ the monitor commit `b88267f`.
   - One file outside the plan, changed with approval: `test_panopticon.py` listed the multi-label tasks by name and now
     uses `MULTILABEL_TASKS`.
   - Added to the plan: a reference without a model, and a wider learning-rate grid. Both scripts are not in the repository.
+- **Phase 4 (2026-12-24): done.** m-SA-crop-type: finetuned − baseline −0.6 [−1.4, +0.2] mIoU points on valid, −0.4 [−1.2, +0.4]
+  on test; the extra bands add nothing. m-cashew-plant: no difference either, not reliable. The baseline reproduces the
+  published 35.1 / 31.9 (35.2 / 31.9). Full suite: 382 passed, 2 skipped on the server; 381 passed, 3 skipped on the Mac.
+  - `fit_and_predict` and the table helpers moved from `diagnose_segmentation.py` to `segmentation.py`, so that the new
+    script does not import the Panopticon script.
+  - `compare_segmentation.py` gives no interval with fewer than 10 places (m-cashew-plant has 2 in test).
+  - Added to the plan: wider head settings and raw band averages on m-SA-crop-type. The script is not in the repository.
+  - Not done: moving the segmentation code to `main`. `dataset_specs.py` and the extraction in
+    `diagnose_segmentation.py` still import from `panopticon.py`.

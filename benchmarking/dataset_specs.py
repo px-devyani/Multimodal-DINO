@@ -91,6 +91,11 @@ def _without_last_part(sample_name: str) -> str:
     return sample_name.rsplit("_", 1)[0]
 
 
+def _cashew_place(sample_name: str) -> str:
+    """sample_<n> -> place; the 25 dates of a place follow each other."""
+    return str(int(sample_name.rsplit("_", 1)[1]) // 25)
+
+
 # Storage order of Sentinel-2 in GEO-Bench files with 12 bands; a cloud probability band after them is not used.
 _S2_STORAGE = ("B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B8A", "B9", "B11", "B12")
 
@@ -109,5 +114,21 @@ DATASETS = {
         ignored_labels=(0,),  # "No Data"
         place_of=_without_last_part,
         indices={"NDVI": ("B8", "B4"), "NDMI": ("B8A", "B11")},  # greenness, moisture
+    ),
+    # Not reliable: the ground of both test places is also in train, and only 2 places are tested.
+    "m-cashew-plant": DatasetSpec(
+        # Without B8A, which is stored as a copy of B8.
+        channels=tuple(Channel(b, _S2_STORAGE.index(b), S2_WAVELENGTHS_NM[b]) for b in BAND_ORDER if b != "B8A"),
+        rgb=RGB_BANDS,
+        to_reflectance=1.0,
+        tile=256,
+        class_names=(
+            "Well-managed plantation", "Poorly managed plantation", "Non-plantation", "Residential", "Background",
+            "Uncertain",
+        ),
+        label_values=(1, 2, 3, 4, 5, 6),
+        ignored_labels=(0,),  # "no data"
+        place_of=_cashew_place,
+        indices={"NDVI": ("B8", "B4")},
     ),
 }
