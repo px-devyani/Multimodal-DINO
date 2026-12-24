@@ -1,7 +1,7 @@
 # Plan: Move the evaluation code to `main`, without Panopticon
 - **Date:** 2026-12-24
 - **Research:** none; based on `git diff origin/main panopticon-fusion`
-- **Status:** In progress (approved 2026-12-24)
+- **Status:** Done (approved 2026-12-24)
 
 ## Goal
 `main` has the finetuning monitor and everything needed to evaluate DINOv3 and finetuned models on the classification
@@ -56,8 +56,8 @@ results.
 - [x] Stop for review.
 
 ### Phase 2: Merge
-- [ ] Changes: merge into `main` and push, after an explicit go; then merge `main` into `panopticon-fusion` and push.
-- [ ] Verify: `panopticon-fusion` has the same files before and after, except for conflicts listed in the report; full
+- [x] Changes: merge into `main` and push, after an explicit go; then merge `main` into `panopticon-fusion` and push.
+- [x] Verify: `panopticon-fusion` has the same files before and after, except for conflicts listed in the report; full
   suite on `main` and on `panopticon-fusion`; Mac, GitHub and server on the same commits.
 
 ## Risks
@@ -79,3 +79,8 @@ results.
     ones by up to 0.003 because those were made with batch size 64 and the default is 32.
   - Deviation: one link in `finetuned-vs-dino-sentinel-tasks.md` pointed to a Panopticon plan that is not on `main`; it
     is now plain text.
+- **Phase 2 (2026-12-24): done.** Merged into `main` directly, without a pull request, then `main` into
+  `panopticon-fusion`. Conflicts in the four files that had been split (`README.md`, `extract_features.py`,
+  `evaluate.py`, `test_features.py`); the `panopticon-fusion` version was kept, as it contains both parts. Its files are
+  the same as before, apart from this log. Full suite, Mac and server: `main` 281 passed, 1 skipped;
+  `panopticon-fusion` 367 passed, 2 skipped. The skipped tests need the network.
