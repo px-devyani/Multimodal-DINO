@@ -1,7 +1,8 @@
-"""Sentinel-2 segmentation with frozen DINOv3 and Panopticon: samples, patch tokens, linear head and scores.
+"""Segmentation with frozen DINOv3 and Panopticon: samples, patch tokens, linear head and scores.
 
-Both models are run so that they give the same 16 x 16 patch grid over a 256 px tile: DINOv3 at 256 px with
-patches of 16, Panopticon at 224 px with patches of 14. What the files hold: docs/research/geobench-s2-bands.md.
+Both models are run so that they give the same patch grid, one patch per 16 stored pixels: a 256 px tile goes
+to DINOv3 at 256 px with patches of 16 and to Panopticon at 224 px with patches of 14, 16 x 16 patches each.
+What a dataset holds is described in benchmarking.dataset_specs; `task` is a name in DATASETS.
 """
 
 import json
@@ -15,47 +16,22 @@ from scipy import ndimage
 from torch.utils.data import DataLoader, Dataset
 
 from benchmarking.data import SAT_MEAN, SAT_STD
-from benchmarking.panopticon import BAND_ORDER, S2_WAVELENGTHS_NM
-from finetuning.data import EXTRA_BANDS, NO_DATA, RGB_BANDS, S2_REFLECTANCE_SCALE, rgb_to_unit
-
-IGNORE = 255  # pixels without a label
-DINO_SIZE, PANOPTICON_SIZE = 256, 224
-
-# Per task: the factor that brings stored values to reflectance x 10,000, and the storage index of each band.
-SEG_LAYOUTS = {
-    # 8-bit values, read as reflectance x 255. That scale is inferred from the values, not documented.
-    "m-SA-crop-type": (
-        S2_REFLECTANCE_SCALE / 255,
-        {"B1": 0, "B2": 1, "B3": 2, "B4": 3, "B5": 4, "B6": 5, "B7": 6, "B8": 7, "B8A": 8, "B9": 9,
-         "B11": 10, "B12": 11},
-    ),
-}
-# Stored label 0 is "No Data" and becomes IGNORE; stored label k is class k - 1.
-CLASS_NAMES = {
-    "m-SA-crop-type": (
-        "Lucerne/medics", "Planted pastures", "Fallow", "Wine grapes", "Weeds", "Small grain grazing", "Wheat",
-        "Canola", "Rooibos",
-    ),
-}
-BAND_SETS = {"all": BAND_ORDER, "rgb": RGB_BANDS, "nonrgb": EXTRA_BANDS, "fixedrgb": RGB_BANDS}
+from benchmarking.dataset_specs import DATASETS, DINO_PATCH, IGNORE
+from finetuning.data import NO_DATA, rgb_to_unit
 
 
 # --- samples ----------------------------------------------------------------
 
 
-def raw_bands(sample, task: str, bands=BAND_ORDER) -> np.ndarray:
-    """The bands of one sample as reflectance x 10,000: float32 (C, H, W)."""
-    scale, index = SEG_LAYOUTS[task]
-    return np.stack([np.asarray(sample.bands[index[band]].data, dtype=np.float32) * scale for band in bands])
-
-
-def place_of(sample_name: str) -> str:
-    """A place appears once per date, as <place>_<date number>. Tiles of one place are not independent."""
-    return sample_name.rsplit("_", 1)[0]
+def raw_bands(sample, task: str, bands=None) -> np.ndarray:
+    """The bands of one sample (default: all) as reflectance x 10,000: float32 (C, H, W)."""
+    spec = DATASETS[task]
+    stored = [sample.bands[spec.storage_index(band)].data for band in bands or spec.names]
+    return np.stack([np.asarray(band, dtype=np.float32) * spec.to_reflectance for band in stored])
 
 
 def load_or_compute_band_stats(path: Path, get_train_split, task: str) -> tuple[np.ndarray, np.ndarray]:
-    """Mean and std of every band, in BAND_ORDER, over all pixels of the train split; cached as JSON."""
+    """Mean and std of every band of the description, over all pixels of the train split; cached as JSON."""
     path = Path(path)
     if not path.is_file():
         dataset = get_train_split()
@@ -67,30 +43,29 @@ def load_or_compute_band_stats(path: Path, get_train_split, task: str) -> tuple[
         mean = total / pixels
         std = np.sqrt(squares / pixels - mean**2)
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"bands": list(BAND_ORDER), "mean": mean.tolist(), "std": std.tolist()}, indent=2))
+        stats = {"bands": list(DATASETS[task].names), "mean": mean.tolist(), "std": std.tolist()}
+        path.write_text(json.dumps(stats, indent=2))
     saved = json.loads(path.read_text())
     return np.array(saved["mean"]), np.array(saved["std"])
 
 
 class SegmentationTiles(Dataset):
-    """Wrap a geobench segmentation dataset of one of the SEG_LAYOUTS tasks.
+    """Wrap a geobench segmentation dataset that DATASETS describes.
 
-    Returns (image (C, size, size), mask uint8 (H, W) at the stored resolution, place). bands is one of BAND_SETS.
+    Returns (image (C, size, size), mask uint8 (H, W) at the stored resolution, place). bands: DatasetSpec.select.
     "fixedrgb" is DINOv3's input: RGB on the fixed scale of the finetuning. The others are Panopticon's: every band
-    z-scored with mean and std, which always hold one value for each band of BAND_ORDER. chn_ids: wavelengths in nm.
+    z-scored with mean and std, which always hold one value for each band of the description. chn_ids: the bands' codes.
     """
 
-    def __init__(
-        self, geobench_dataset, task: str, mean=None, std=None, size: int = PANOPTICON_SIZE, bands: str = "all"
-    ):
-        self.ds, self.task, self.size = geobench_dataset, task, size
+    def __init__(self, geobench_dataset, task: str, mean=None, std=None, *, size: int, bands: str = "all"):
+        self.ds, self.task, self.size, self.spec = geobench_dataset, task, size, DATASETS[task]
         self.fixed_rgb = bands == "fixedrgb"
-        self.bands = BAND_SETS[bands]
+        self.bands = self.spec.select(bands)
         if not self.fixed_rgb:
-            keep = [BAND_ORDER.index(band) for band in self.bands]
+            keep = [self.spec.names.index(band) for band in self.bands]
             self.mean = np.asarray(mean, dtype=np.float32)[keep, None, None]
             self.std = np.asarray(std, dtype=np.float32)[keep, None, None]
-        self.chn_ids = torch.tensor([S2_WAVELENGTHS_NM[band] for band in self.bands], dtype=torch.float32)
+        self.chn_ids = torch.tensor(self.spec.codes(self.bands), dtype=torch.float32)
 
     def __len__(self) -> int:
         return len(self.ds)
@@ -107,9 +82,8 @@ class SegmentationTiles(Dataset):
             torch.from_numpy(x)[None], size=(self.size, self.size), mode="bilinear", antialias=True, align_corners=False
         )[0]
 
-        stored = np.asarray(sample.label.data)
-        mask = np.where(stored == 0, IGNORE, stored - 1).astype(np.uint8)
-        return x, torch.from_numpy(mask), place_of(sample.sample_name)
+        mask = self.spec.to_classes(np.asarray(sample.label.data))
+        return x, torch.from_numpy(mask), self.spec.place_of(sample.sample_name)
 
 
 # --- patch tokens -----------------------------------------------------------
@@ -139,7 +113,7 @@ def panopticon_tokens(model: torch.nn.Module, images: torch.Tensor, chn_ids: tor
 
 @dataclass
 class Head:
-    """One linear layer on z-scored tokens; its 16 x 16 scores are upsampled bilinearly to the mask."""
+    """One linear layer on z-scored tokens; its scores, one per patch, are upsampled bilinearly to the mask."""
 
     mean: torch.Tensor
     std: torch.Tensor
@@ -314,12 +288,16 @@ def bootstrap_r2(prediction_a, prediction_b, y, places, n: int = 1000, seed: int
 
 
 def patch_targets(geobench_dataset, task: str, workers: int = 4) -> tuple[np.ndarray, list[str]]:
-    """(N, 256, T) mean reflectance x 10,000 of every band over each 16 x 16 pixel patch, and two indices of
-    these means: NDVI (greenness) and NDMI (moisture). Patches row by row, like the tokens."""
-    zeros, ones = np.zeros(len(BAND_ORDER)), np.ones(len(BAND_ORDER))
-    tiles = SegmentationTiles(geobench_dataset, task, zeros, ones, size=DINO_SIZE)  # stored size: no resizing
-    means = [F.avg_pool2d(x, 16).flatten(2) for x, _, _ in DataLoader(tiles, batch_size=32, num_workers=workers)]
+    """(N, patches, T) mean reflectance x 10,000 of every band over each 16 x 16 pixel patch, and the dataset's
+    indices of these means, such as NDVI. Patches row by row, like the tokens."""
+    spec = DATASETS[task]
+    zeros, ones = np.zeros(len(spec.names)), np.ones(len(spec.names))
+    tiles = SegmentationTiles(geobench_dataset, task, zeros, ones, size=spec.dino_size)
+    batches = DataLoader(tiles, batch_size=32, num_workers=workers)
+    means = [F.avg_pool2d(x, DINO_PATCH).flatten(2) for x, _, _ in batches]
     bands = torch.cat(means).permute(0, 2, 1).numpy().astype(np.float64)
-    b4, b8, b8a, b11 = (bands[..., BAND_ORDER.index(band)] for band in ("B4", "B8", "B8A", "B11"))
-    ndvi, ndmi = (b8 - b4) / np.maximum(b8 + b4, 1), (b8a - b11) / np.maximum(b8a + b11, 1)
-    return np.concatenate([bands, ndvi[..., None], ndmi[..., None]], axis=2), [*BAND_ORDER, "NDVI", "NDMI"]
+    indices = []
+    for pair in spec.indices.values():
+        a, b = (bands[..., [spec.names.index(band)]] for band in pair)
+        indices.append((a - b) / np.maximum(a + b, 1))
+    return np.concatenate([bands, *indices], axis=2), [*spec.names, *spec.indices]

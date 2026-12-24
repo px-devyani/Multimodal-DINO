@@ -4,13 +4,15 @@
 - **Research:** [geobench-s2-bands.md](../research/geobench-s2-bands.md),
   [geobench2-s2-classification.md](../research/geobench2-s2-classification.md)
 - **Builds on:** [dino-panopticon-feature-diagnosis.md](../results/dino-panopticon-feature-diagnosis.md)
-- **Status:** Approved (2026-12-23)
+- **Status:** In progress (approved 2026-12-23; Phase 1 done)
 
 ## Goal
 For every remaining classification and segmentation dataset that both models can read, measure:
 
 1. DINOv3 alone, Panopticon alone, and the two joined.
 2. How much of the joined gain comes from a second model on the same RGB, and how much from the extra bands.
+3. Whether Panopticon adds anything beyond access to the bands: is it better than DINOv3 with plain band averages?
+   (Added 2026-12-23, see [sa-crop-what-dino-misses.md](../research/sa-crop-what-dino-misses.md).)
 
 The outcome is one table over all datasets that shows when joining helps, by sensor, resolution and task. So far this
 rests on five Sentinel-2 classification tasks and one Sentinel-2 crop dataset.
@@ -75,6 +77,11 @@ These are a control, not a waste: if joining helps here, a second model is enoug
   with 95% intervals. No setting is chosen on `valid` or `test`.
 - **Seven feature sets per dataset of group A** (as on m-SA-crop-type): DINOv3; Panopticon on all, RGB, non-RGB; DINOv3
   joined with each. Group B has three: DINOv3, Panopticon RGB, joined.
+- **Band-average baseline, group A:** DINOv3 joined with the mean of every channel per patch, without a second model. The
+  means are put on a log scale (radar in decibels stays as it is), z-scored on train and expanded to 768 fixed random cosine
+  features, as on m-SA-crop-type. For classification the expanded patches are averaged over the tile. The expansion is
+  the same for every dataset and is not tuned. The same on RGB only is the control: it shows whether the bands help, or
+  just the expansion. The deciding number is (DINOv3 + Panopticon) − (DINOv3 + band averages).
 - **Radar is an extra step, not part of "all".** Where Sentinel-1 exists, one more set is added: DINOv3 + Panopticon on
   optical and radar. Otherwise "extra bands" would mean something else than in the earlier results.
 - **One description per dataset** instead of one loader class per dataset: channels with wavelength, factor to
@@ -112,10 +119,20 @@ Not chosen: running every dataset at once. Each source has its own traps, and on
 Each phase ends with a report and a stop. Every phase runs the full test suite.
 
 ### Phase 1: Dataset descriptions, no new result
-- [ ] Tests first: a description must name every channel's wavelength or radar code; grid is 16 × 16 at 256 px and
+- [x] Tests first: a description must name every channel's wavelength or radar code; grid is 16 × 16 at 256 px and
   32 × 32 at 512 px for both models; existing m-SA-crop-type inputs are bit-identical to today's.
-- [ ] Changes: `dataset_specs.py`; `segmentation.py` and `panopticon.py` use it. Classification code stays as it is.
-- [ ] Verify: full suite. m-SA-crop-type rerun on the server gives the published table (37.4 / 34.5 joined).
+- [x] Changes: `dataset_specs.py`; `segmentation.py` and `panopticon.py` use it. Classification code stays as it is.
+- [x] Verify: full suite. m-SA-crop-type rerun on the server gives the published table (37.4 / 34.5 joined).
+
+### Phase 1b: Band-average baseline
+- [ ] Tests first: a patch's features depend on that patch's band means only; scaling is fitted on train only; the
+  same input gives the same features in every run; the RGB control does not change when another band does; a tile's
+  features are the average over its patches.
+- [ ] Changes: the expansion in `segmentation.py`; `diagnose_segmentation.py` gets the sets DINOv3 + band averages and
+  DINOv3 + RGB averages, and their comparisons; `extract_features.py` writes the same as a feature folder, so
+  `diagnose_features.py` can read it unchanged.
+- [ ] Verify: full suite. m-SA-crop-type gives about 37.7 / 34.4 with three seeds, as in the analysis. Run it on the five
+  finished classification tasks too, which are on the server.
 
 ### Phase 2: GEO-Bench classification: m-forestnet, m-pv4ger
 - [ ] Files: check and record. Downloads: 3.0 GB to the server.
@@ -158,7 +175,7 @@ Each phase ends with a report and a stop. Every phase runs the full test suite.
 ### Phase 8: Summary over all datasets
 - [ ] Tests first: the summary reads both result formats; intervals are copied, not recomputed.
 - [ ] Changes: `summarise_datasets.py`: per dataset joined − DINOv3, second-model part, extra-band part, better single
-  model. Results document, README.
+  model, and joined − (DINOv3 + band averages). Results document, README.
 - [ ] Verify: numbers match the per-dataset files.
 
 ## Compute and disk
@@ -175,6 +192,8 @@ minutes per dataset. Sets can run unattended. Downloads for Phases 2 to 7: 89 GB
 - **Small test sets:** m-nz-cattle 65, m-NeonTree 93, Burn Scars 120. Only large differences will show.
 - **Many comparisons.** With about 14 more datasets some intervals exclude 0 by chance. The summary reports how many
   were tested and looks for patterns over datasets, not single wins.
+- **Band averages are a simple baseline, not the best one.** If Panopticon beats them, a better use of the bands could
+  still close the gap; if it does not, that holds for a linear head beside DINOv3.
 - **Small objects:** one patch covers 16 px. Cattle and buildings may be smaller, so scores will be low for both models.
 - **The change in `segmentation.py` could alter the published result.** Phase 1 reruns it before anything new.
 
@@ -182,5 +201,15 @@ minutes per dataset. Sets can run unattended. Downloads for Phases 2 to 7: 89 GB
 1. **Group C** (SpaceNet 2, Dynamic EarthNet, KuroSiwo, CaFFe) is left out for now. SpaceNet 2 would be the first to add.
 2. **Downloads:** the 89 GB of Phases 2 to 7 may be fetched to the server, each at the start of its phase.
 3. **Commit first:** the segmentation work of the diagnosis plan is committed before Phase 1.
+4. **Band-average baseline** added after the analysis of m-SA-crop-type (Phase 1b, then part of every phase with extra bands).
 
 ## Progress log
+- **Phase 1 (2026-12-23): done.**
+  - Tests: 346 passed, 2 skipped, 0 failed (baseline 330 passed, 2 skipped; 16 new).
+  - Rerun of m-SA-crop-type on the server: tokens, labels and band statistics are identical to the published ones; joined
+    is again 37.4 / 34.5. The largest change in any of the 1,176 result numbers is 0.12 points, from training on the GPU.
+  - `panopticon.py` did not need a change: the descriptions hold the channel codes. `diagnose_segmentation.py` did, to use
+    them. A stored label that a description does not name is now an error.
+  - Two existing tests call `place_of` through the description now; their assertions are the same.
+- **Between Phases 1 and 2 (2026-12-23):** what DINOv3 misses on m-SA-crop-type, at the user's request:
+  [sa-crop-what-dino-misses.md](../research/sa-crop-what-dino-misses.md).

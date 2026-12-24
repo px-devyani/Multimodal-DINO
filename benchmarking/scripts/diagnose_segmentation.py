@@ -1,4 +1,4 @@
-"""What frozen DINOv3 and Panopticon patch tokens contribute to a Sentinel-2 segmentation task.
+"""What frozen DINOv3 and Panopticon patch tokens contribute to a segmentation task.
 
 1. --features ...: extract the patch tokens of one model and cache them.
 2. --diagnose: needs all four feature sets of step 1. Trains a linear head on each set and on DINOv3 joined with
@@ -10,7 +10,7 @@ picked on valid; test only confirms them. Intervals: 95%, paired bootstrap over 
 
 Output:
     <out>/segmentation/<task>/labels/<split>.npz        masks (N, H, W) uint8, places (N,)
-    <out>/segmentation/<task>/<tag>/<split>.npy         tokens (N, 16, 16, D) float16
+    <out>/segmentation/<task>/<tag>/<split>.npy         tokens (N, grid, grid, D) float16
     <out>/segmentation/<task>/panopticon_band_stats.json
     <results>/<task>.{json,md}, <results>/<task>-maps.png
 
@@ -36,10 +36,11 @@ import torch  # noqa: E402
 from torch.utils.data import DataLoader  # noqa: E402
 
 from benchmarking.complementarity import class_owner, error_overlap, fit_ridge, total_r2  # noqa: E402
+from benchmarking.dataset_specs import DATASETS, IGNORE, DatasetSpec  # noqa: E402
 from benchmarking.panopticon import load_panopticon  # noqa: E402
 from benchmarking.scripts.extract_features import find_task  # noqa: E402
 from benchmarking.segmentation import (  # noqa: E402
-    CLASS_NAMES, DINO_SIZE, IGNORE, PANOPTICON_SIZE, SEG_LAYOUTS, SegmentationTiles, bootstrap_iou, bootstrap_r2,
+    SegmentationTiles, bootstrap_iou, bootstrap_r2,
     dino_tokens, holdout_places, iou_per_class, load_or_compute_band_stats, mean_iou, panopticon_tokens,
     patch_targets, pixel_groups, predict_masks, raw_bands, tile_confusions, train_head,
 )
@@ -47,7 +48,7 @@ from misc.backbone import default_device, load_backbone, use_full_precision_conv
 
 SPLITS = ("train", "valid", "test")
 EVAL_SPLITS = ("valid", "test")
-DINO_TAG = f"dinov3_vitl16-dinov3_vitl16_pretrain_sat493m-eadcf0ff-fixedrgb-size{DINO_SIZE}"
+DINO_FEATURES = "dinov3_vitl16-dinov3_vitl16_pretrain_sat493m-eadcf0ff"
 PANOPTICON_TAGS = {
     "all": "panopticon_vitb14-allbands", "rgb": "panopticon_vitb14-rgb", "nonrgb": "panopticon_vitb14-nonrgb",
 }
@@ -66,12 +67,12 @@ CLASS_COMPARISONS = (("dino", "all"), ("dino", "dino+all"), ("all", "dino+all"))
 HEAD_SETTINGS = tuple((lr, decay) for lr in (1e-3, 3e-3, 1e-2) for decay in (0.01, 1.0))
 SPECTRAL_SETS = ("dino", "rgb", "nonrgb", "all", "dino+all")
 SPECTRAL_COMPARISONS = (("dino", "all"), ("dino", "rgb"))
-PATCHES_PER_TILE = 32  # of 256, for fitting the spectral ridge
+PATCHES_PER_TILE = 32  # for fitting the spectral ridge
 
 
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--task", default="m-SA-crop-type", choices=tuple(SEG_LAYOUTS))
+    p.add_argument("--task", default="m-SA-crop-type", choices=tuple(DATASETS))
     step = p.add_mutually_exclusive_group(required=True)
     step.add_argument("--features", choices=("dino", "all", "rgb", "nonrgb"),
                       help="extract: DINOv3 on RGB, or Panopticon on these bands")
@@ -84,7 +85,8 @@ def parse_args(argv=None):
     p.add_argument("--workers", type=int, default=4, help="processes that read the tiles")
     p.add_argument("--out", type=Path, default=ROOT / "features", help="where the tokens are")
     p.add_argument("--results", type=Path, default=ROOT / "results" / "segmentation")
-    p.add_argument("--dino-tag", default=DINO_TAG, help="folder of the DINOv3 tokens, for --diagnose")
+    p.add_argument("--dino-features", default=DINO_FEATURES,
+                   help="<model>-<weights> of the DINOv3 tokens, for --diagnose")
     p.add_argument("--epochs", type=int, default=20)
     p.add_argument("--seeds", type=int, nargs="+", default=(0, 1, 2), help="order of the tiles while training the head")
     p.add_argument("--bootstrap", type=int, default=1000)
@@ -95,7 +97,7 @@ def parse_args(argv=None):
 
 
 def extract_tokens(dataset, tokens_of, args) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(tokens (N, 16, 16, D) float16, masks, places) of one split, in the dataset's order."""
+    """(tokens (N, grid, grid, D) float16, masks, places) of one split, in the dataset's order."""
     tokens, masks, places = [], [], []
     for images, mask, place in DataLoader(dataset, batch_size=args.batch_size, num_workers=args.workers):
         tokens.append(tokens_of(images.to(args.device)).float().cpu().numpy().astype(np.float16))
@@ -104,19 +106,24 @@ def extract_tokens(dataset, tokens_of, args) -> tuple[np.ndarray, np.ndarray, np
     return np.concatenate(tokens), np.concatenate(masks), np.array(places)
 
 
+def dino_tag(features: str, spec: DatasetSpec) -> str:
+    return f"{features}-fixedrgb-size{spec.dino_size}"
+
+
 def extract_all_splits(task, folder: Path, args):
     use_full_precision_convolutions()
+    spec = DATASETS[args.task]
 
     if args.features == "dino":
-        tag = f"{args.model}-{Path(args.weights).stem}-fixedrgb-size{DINO_SIZE}"
-        options = {"size": DINO_SIZE, "bands": "fixedrgb"}
+        tag = dino_tag(f"{args.model}-{Path(args.weights).stem}", spec)
+        options = {"size": spec.dino_size, "bands": "fixedrgb"}
         model = load_backbone(args.model, weights=args.weights, device=args.device)
     else:
         tag = PANOPTICON_TAGS[args.features]
         mean, std = load_or_compute_band_stats(
             folder / "panopticon_band_stats.json", lambda: task.get_dataset(split="train"), args.task
         )
-        options = {"mean": mean, "std": std, "size": PANOPTICON_SIZE, "bands": args.features}
+        options = {"mean": mean, "std": std, "size": spec.panopticon_size, "bands": args.features}
         model = load_panopticon(args.device)
 
     for split in SPLITS:
@@ -145,14 +152,14 @@ def extract_all_splits(task, folder: Path, args):
 # --- diagnosis --------------------------------------------------------------
 
 
-def feature_tags(dino_tag: str = DINO_TAG) -> list[str]:
+def feature_tags(task: str = "m-SA-crop-type", dino_features: str = DINO_FEATURES) -> list[str]:
     """Token folders of the four single feature sets: dino, all, rgb, nonrgb."""
-    return [dino_tag, *PANOPTICON_TAGS.values()]
+    return [dino_tag(dino_features, DATASETS[task]), *PANOPTICON_TAGS.values()]
 
 
 def load_tokens(folder: Path, feature_set: str, split: str, args) -> np.ndarray:
-    """(N, 16, 16, D) float16; joined sets are the two models' tokens side by side."""
-    tags = dict(zip(("dino", *PANOPTICON_TAGS), feature_tags(args.dino_tag)))
+    """(N, grid, grid, D) float16; joined sets are the two models' tokens side by side."""
+    tags = dict(zip(("dino", *PANOPTICON_TAGS), feature_tags(args.task, args.dino_features)))
     return np.concatenate([np.load(folder / tags[part] / f"{split}.npy") for part in feature_set.split("+")], axis=3)
 
 
@@ -257,13 +264,13 @@ def spectral_content(folder: Path, task, labels: dict, args) -> dict:
     centre, scale = targets["train"].mean(axis=(0, 1)), targets["train"].std(axis=(0, 1))
     y = {split: (t - centre) / np.maximum(scale, 1e-9) for split, t in targets.items()}
 
-    n_train = len(y["train"])
+    n_train, n_patches = y["train"].shape[:2]
     rng = np.random.default_rng(0)
-    columns = np.stack([rng.permutation(256)[:PATCHES_PER_TILE] for _ in range(n_train)])
+    columns = np.stack([rng.permutation(n_patches)[:PATCHES_PER_TILE] for _ in range(n_train)])
     rows = np.arange(n_train)[:, None]
     predictions = {}
     for s in SPECTRAL_SETS:
-        x = load_tokens(folder, s, "train", args).reshape(n_train, 256, -1)[rows, columns].astype(np.float32)
+        x = load_tokens(folder, s, "train", args).reshape(n_train, n_patches, -1)[rows, columns].astype(np.float32)
         x = x.reshape(-1, x.shape[-1])
         mean, std = x.mean(axis=0), np.maximum(x.std(axis=0), 1e-6)
         fit = fit_ridge((x - mean) / std, y["train"][rows, columns].reshape(len(x), -1), total_r2)
@@ -299,7 +306,8 @@ def draw_maps(path: Path, folder: Path, task, labels: dict, predictions: dict, a
     candidates = [i for i in first if (masks[i] != IGNORE).mean() >= 0.5]
     tiles = [candidates[k] for k in np.unique(np.linspace(0, len(candidates) - 1, n).round().astype(int))]
 
-    dataset, names = task.get_dataset(split="valid"), CLASS_NAMES[args.task]
+    spec = DATASETS[args.task]
+    dataset, names = task.get_dataset(split="valid"), spec.class_names
     class_colours = ListedColormap(plt.get_cmap("tab10").colors[: len(names)])
     # both, only DINOv3, only Panopticon, neither
     who_colours = ListedColormap(["#d9d9d9", "#2a78d6", "#eb6834", "#4a4a4a"])
@@ -317,7 +325,7 @@ def draw_maps(path: Path, folder: Path, task, labels: dict, predictions: dict, a
     fig, axes = plt.subplots(len(tiles), len(titles), figsize=(2 * len(titles), 2 * len(tiles) + 0.9), squeeze=False)
     for row, i in enumerate(tiles):
         unlabelled = masks[i] == IGNORE
-        rgb = raw_bands(dataset[int(i)], args.task, ("B4", "B3", "B2")).transpose(1, 2, 0)
+        rgb = raw_bands(dataset[int(i)], args.task, spec.rgb).transpose(1, 2, 0)
         shown = [predictions[s]["valid"][0][i] for s in ("dino", "all", "dino+all")]
         a, b = shown[0] == masks[i], shown[1] == masks[i]
         who = np.select([a & b, a, b], [0, 1, 2], 3)
@@ -355,7 +363,7 @@ def table(header: list[str], rows: list[list[str]]) -> str:
 
 
 def to_markdown(result: dict, task: str) -> str:
-    names, groups = CLASS_NAMES[task], list(result["group_share"]["valid"])
+    names, groups = DATASETS[task].class_names, list(result["group_share"]["valid"])
     title = {f"{b} - {a}": f"{NAMES[b]} − {NAMES[a]}" for a, b in (*COMPARISONS, *SPECTRAL_COMPARISONS)}
 
     def both(values, form="{:.1f}"):
@@ -397,7 +405,7 @@ def diagnose(task, folder: Path, args):
     for split in SPLITS:
         with np.load(folder / "labels" / f"{split}.npz") as saved:
             labels[split] = {"masks": saved["masks"], "places": saved["places"]}
-    n_classes = len(CLASS_NAMES[args.task])
+    n_classes = len(DATASETS[args.task].class_names)
 
     predictions, settings = {}, {}
     for s in FEATURE_SETS:

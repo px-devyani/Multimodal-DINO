@@ -10,6 +10,7 @@ from geobench.dataset import Band, Sample, SegmentationClasses, sentinel2_13_ban
 
 from benchmarking import segmentation as seg
 from benchmarking.data import SAT_MEAN, SAT_STD
+from benchmarking.dataset_specs import DATASETS
 from benchmarking.panopticon import S2_WAVELENGTHS_NM
 from benchmarking.tests.test_data import FakeGeobenchDataset
 from benchmarking.tests.test_probes import load_script
@@ -92,7 +93,7 @@ def test_the_place_is_the_name_without_the_date_number():
     names = ["ref_south_africa_crops_competition_v1_train_labels_2226_1",
              "ref_south_africa_crops_competition_v1_train_labels_2226_4",
              "ref_south_africa_crops_competition_v1_train_labels_0514_1"]
-    places = [seg.place_of(n) for n in names]
+    places = [DATASETS[TASK].place_of(n) for n in names]
 
     assert places[0] == places[1] != places[2]
 
@@ -289,7 +290,7 @@ def test_script_diagnoses_cached_tokens(tmp_path, monkeypatch):
         masks = classes.repeat(16, 1).repeat(16, 2).astype(np.uint8)
         names = [f"x_{split}{i // 2}_{i}" for i in range(n)]
         (folder / "labels").mkdir(parents=True, exist_ok=True)
-        np.savez(folder / "labels" / f"{split}.npz", masks=masks, places=[seg.place_of(x) for x in names])
+        np.savez(folder / "labels" / f"{split}.npz", masks=masks, places=[DATASETS[TASK].place_of(x) for x in names])
         tiles[split] = FakeGeobenchDataset(
             [make_tile([m + 1 + k for k in range(13)], m + 1, x) for m, x in zip(masks.astype(int), names)])
         for tag, noise in zip(script.feature_tags(), (0.1, 0.1, 5, 5)):
