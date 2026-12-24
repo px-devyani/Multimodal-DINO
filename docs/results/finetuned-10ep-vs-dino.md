@@ -2,28 +2,38 @@
 
 - **Date:** 2026-12-24
 - **Plan:** [finetuned-vs-dino-sentinel-tasks.md](../plans/finetuned-vs-dino-sentinel-tasks.md)
-- **Status:** in progress. Done: classification (Phases 2 and 3), m-SA-crop-type and m-cashew-plant (Phase 4). Open:
-  CloudSEN12, Burn Scars, Fields of the World, PASTIS-R.
+- **Status:** done: 6 classification and 6 segmentation tasks (Phases 2 to 7).
 
-## Result so far: classification
-**The finetuned model is not better overall.** On the linear probe it is clearly better on two of six tasks, clearly
-worse on two, and the same within noise on two.
+## Conclusion
+**After 10 epochs the finetuned model is not better than DINOv3 RGB overall.** It is clearly better on two tasks, both
+classification, and clearly worse on three. The rest are within noise, or valid and test disagree.
 
-- **TreeSatAI:** +7.1 linear, +10.0 kNN (micro-F1), and here the gain does come from the extra bands. But the tiles have
-  only 6 x 6 real pixels, and the 12 raw band averages without any model do about as well
-  ([below](#treesatai-the-gain-is-spectral)).
-- **m-so2sat:** linear probe +3.2 points. kNN shows no gain (−1.0, within noise).
-- **m-bigearthnet and benv2:** the linear probe is lower, −1.7 and −0.7 micro-F1, −3.1 and −1.0 mAP. These two share a
-  source and are not independent evidence.
-- **m-eurosat, m-brick-kiln:** no clear difference.
-- **On the other five tasks the extra bands add almost nothing.** With them set to 0 the linear probe is the same (differences
-  −0.3 to +1.1, every interval includes 0). The m-so2sat gain is there without them too (+3.5), so it comes from the
-  finetuning of the RGB path, not from the bands. On m-so2sat the bands lower kNN by 4.0 points.
+| Task | Kind | Finetuned − baseline (test) | Verdict |
+|---|---|---|---|
+| TreeSatAI | classification | **+7.1 [+5.6, +8.4]** | better, from the extra bands; raw band averages do about as well |
+| m-so2sat | classification | **+3.2 [+0.5, +5.9]** | better, but not from the extra bands; kNN shows no gain |
+| m-eurosat | classification | +0.5 [−0.7, +1.8] | no clear difference |
+| m-brick-kiln | classification | −0.2 [−0.8, +0.5] | no clear difference |
+| benv2 | classification | **−0.7 [−1.2, −0.2]** | slightly worse |
+| m-bigearthnet | classification | **−1.7 [−2.6, −0.8]** | worse; same source as benv2 |
+| CloudSEN12 | segmentation | −0.0 [−1.1, +1.0] | no gain; valid is lower, −1.5 [−2.6, −0.3] |
+| PASTIS-R | segmentation | −0.1 [−0.7, +0.5] | no clear difference; all scores are low |
+| m-SA-crop-type | segmentation | −0.4 [−1.2, +0.4] | no clear difference |
+| Burn Scars | segmentation | −0.5 [−3.4, +2.5] | no clear difference; few places, wide interval |
+| Fields of the World | segmentation | **−1.0 [−1.3, −0.7]** | worse, on valid too |
+| m-cashew-plant | segmentation | +0.4 | not reliable, not counted |
 
-## Result so far: segmentation
-**No gain on m-SA-crop-type:** −0.6 mIoU points on valid and −0.4 on test, both within noise. The extra bands add nothing
-(−0.2 / +0.2). The patch features are not clearly worse than before the finetuning, but nothing suggests they are better
-([below](#segmentation)).
+Points of accuracy or micro-F1 (linear probe) and of mIoU (linear head on patch tokens).
+
+- **Segmentation: no gain on any task,** on valid or test. The patch features did not get better.
+- **The RGB path got a little worse for dense tasks.** With the extra bands at 0, the finetuned model is clearly below the
+  baseline on Fields of the World (both splits), on Burn Scars test (−2.6), and on PASTIS-R and CloudSEN12 valid (−0.8 each). It is
+  clearly above it on none.
+- **The extra bands do carry something, but mostly make up for that loss.** They add +2.1 on Burn Scars test and +0.7 on
+  PASTIS-R valid, which brings the model back to the baseline and not above it. TreeSatAI is the only task where they lift
+  it above.
+- **What would have to change:** the RGB path would have to stay as good as it was, and the extra bands would have to add to it.
+  One training run was tested, so this says nothing about other settings.
 
 ## Models
 
@@ -130,6 +140,101 @@ valid / test.
 - **The head's settings do not decide it.** Every feature set picked the corner of the grid (learning rate 0.01, weight decay
   1.0). With rates up to 0.3 and decay up to 10 each picks the same setting again.
 
+### CloudSEN12
+Clouds and their shadows, 4 classes, 512 px tiles, all 12 bands, L2A. 1,623 / 107 / 195 places in train / valid / test. The
+zero padding of the tiles is ignored
+([data notes](../research/geobench2-s2-segmentation.md)).
+
+| Features | All pixels | Boundary | Interior |
+|---|---|---|---|
+| Baseline | 65.5 / 64.8 | 38.5 / 38.0 | 71.7 / 71.3 |
+| Finetuned | 64.0 / 64.8 | 37.7 / 37.9 | 70.1 / 71.1 |
+| Finetuned, RGB only | 64.7 / 64.8 | 38.1 / 38.0 | 70.9 / 71.3 |
+
+| Difference (points, 95% interval over places) | Valid | Test |
+|---|---|---|
+| Finetuned − baseline | **−1.5 [−2.6, −0.3]** | −0.0 [−1.1, +1.0] |
+| RGB only − baseline | **−0.8 [−1.6, −0.1]** | −0.0 [−0.5, +0.5] |
+| Extra bands (finetuned − RGB only) | −0.7 [−1.7, +0.4] | −0.0 [−1.1, +1.0] |
+
+| Class (IoU, valid / test) | Baseline | Finetuned | Finetuned, RGB only |
+|---|---|---|---|
+| Clear | 84.7 / 84.8 | 84.3 / 85.0 | 84.2 / 84.6 |
+| Thick cloud | 75.9 / 77.8 | 76.8 / 78.7 | 75.4 / 77.6 |
+| Thin cloud | 47.8 / 43.6 | 43.5 / 44.1 | 46.4 / 44.5 |
+| Cloud shadow | 53.4 / 53.0 | 51.5 / 51.3 | 52.7 / 52.6 |
+
+- **The two splits do not agree on a loss,** so it is a warning and not a finding. They do agree that there is no gain.
+- **Small shifts between the classes:** with the extra bands thick cloud is about 1 point higher on both splits and cloud
+  shadow about 2 points lower. No intervals were computed for the classes.
+- **The task needs a model:** the 12 raw band averages of each patch give 33.1 / 33.7, RGB alone 24.9 / 25.4.
+- **The head's settings do not decide it.** Every feature set picked learning rate 0.01 and weight decay 0.01, a corner of the
+  grid. With rates up to 0.1 and decay down to 0.001 each picks the same setting again.
+- **Bright clouds saturate the fixed RGB scale** in about 20% of the pixels. The extra bands are not clipped, so they could
+  have helped here, but they did not.
+
+### Burn Scars
+Burned ground, 2 classes, 512 px tiles of 30 m. Six bands (HLS), of which B8A, B11 and B12 are extra bands. 398 / 127 / 92
+places in train / valid / test.
+
+| Features | All pixels | Boundary | Interior |
+|---|---|---|---|
+| Baseline | 73.5 / 75.4 | 40.1 / 41.0 | 75.3 / 77.3 |
+| Finetuned | 72.7 / 74.9 | 40.1 / 41.1 | 74.3 / 76.7 |
+| Finetuned, RGB only | 73.2 / 72.8 | 40.0 / 40.3 | 74.9 / 74.4 |
+
+| Difference (points, 95% interval over places) | Valid | Test |
+|---|---|---|
+| Finetuned − baseline | −0.8 [−2.8, +1.1] | −0.5 [−3.4, +2.5] |
+| RGB only − baseline | −0.3 [−1.5, +0.9] | **−2.6 [−4.9, −0.4]** |
+| Extra bands (finetuned − RGB only) | −0.5 [−2.3, +1.4] | **+2.1 [+0.5, +3.8]** |
+
+- **The standard grid of head settings is too narrow here.** With a learning rate of 0.03 all three score higher, and the
+  order on test stays the same: baseline 75.5 / 78.2, finetuned 75.1 / 77.8, RGB only 74.7 / 75.0 (one seed).
+- **The six raw band averages of each patch give 74.5 / 75.3,** close to the models. Burned ground is mostly a matter of
+  colour, so this task says little about the features.
+
+### Fields of the World
+Fields, their boundaries and the rest, 256 px tiles from 14 countries. Four bands, of which only B8 is an extra band. The first
+of two dates is used. 1,992 / 716 / 1,103 places.
+
+| Features | All pixels | Boundary | Interior |
+|---|---|---|---|
+| Baseline | 51.6 / 52.1 | 30.9 / 31.3 | 56.5 / 57.4 |
+| Finetuned | 50.5 / 51.1 | 30.1 / 30.7 | 55.3 / 56.2 |
+| Finetuned, RGB only | 50.6 / 51.3 | 30.3 / 30.8 | 55.4 / 56.5 |
+
+| Difference (points, 95% interval over places) | Valid | Test |
+|---|---|---|
+| Finetuned − baseline | **−1.1 [−1.5, −0.7]** | **−1.0 [−1.3, −0.7]** |
+| RGB only − baseline | **−1.0 [−1.3, −0.6]** | **−0.8 [−1.0, −0.5]** |
+| Extra bands (finetuned − RGB only) | −0.1 [−0.4, +0.1] | **−0.2 [−0.4, −0.0]** |
+
+- **The clearest result of the segmentation tasks:** a small loss on both splits, there without the extra band too.
+- **Field boundaries are not found by any model** (IoU 0.3 to 0.4): they are thinner than a 16 px patch. The score is in
+  effect that of background and field.
+- The raw band averages give 33.2 / 34.0. Wider head settings give the same order.
+
+### PASTIS-R
+Crops in France, 19 classes, 128 px patches, one date per patch. B1 and B9 are missing. 1,455 / 482 / 496 places.
+
+| Features | All pixels | Boundary | Interior |
+|---|---|---|---|
+| Baseline | 13.8 / 14.4 | 11.0 / 11.3 | 18.0 / 19.0 |
+| Finetuned | 13.7 / 14.3 | 11.0 / 11.4 | 17.8 / 18.5 |
+| Finetuned, RGB only | 13.0 / 13.9 | 10.2 / 11.0 | 17.6 / 18.3 |
+
+| Difference (points, 95% interval over places) | Valid | Test |
+|---|---|---|
+| Finetuned − baseline | −0.1 [−0.7, +0.6] | −0.1 [−0.7, +0.5] |
+| RGB only − baseline | **−0.8 [−1.4, −0.2]** | −0.5 [−1.1, +0.1] |
+| Extra bands (finetuned − RGB only) | **+0.7 [+0.2, +1.3]** | +0.4 [−0.2, +1.0] |
+
+- **All scores are low, as expected with this setup:** crops are told apart by how they change over the season, and only one
+  date is used. A patch also has only 8 × 8 tokens, 160 m each. These numbers do not compare with published ones, which use
+  the whole series.
+- The raw band averages give 7.0 / 7.2. Wider head settings do not change the picture.
+
 ### m-cashew-plant: not reliable
 Both test places are also in the training tiles, on the same dates, and only two places are tested. B8A is a copy of B8 in
 the files, so the finetuned model gets 0 for it. Kept out of the conclusions.
@@ -165,12 +270,15 @@ The benchmark's kNN also uses other features than the monitor: the CLS token joi
 ## How to read the numbers
 - **The baseline reproduces the earlier scores** within 0.11 points (m-so2sat kNN 46.04, before 46.15).
 - **One training run.** The intervals cover the test tiles, not another training seed.
-- **36 classification differences were tested,** so one or two intervals can exclude 0 by chance.
+- **36 classification and 30 segmentation differences were tested,** so about three intervals can exclude 0 by chance.
 - **"RGB only" is not a model trained on RGB.** It was finetuned with 12 bands and sees 3.
 - **Missing bands:** m-so2sat has no B1 and B9, m-brick-kiln no B6 and B9. They are 0 for the finetuned model.
 - On m-bigearthnet and in one run each of m-so2sat, m-brick-kiln the linear probe picked the highest learning rate of the
   grid for some seeds (m-bigearthnet: 2 of 9 runs).
+- **Not comparable with published scores** on the GEO-Bench-2 segmentation tasks: the padding of CloudSEN12 is ignored, the
+  2022 offset of Fields of the World is removed, and one date is used where the dataset has several
+  ([data notes](../research/geobench2-s2-segmentation.md)).
 
 Features: `features/gpu-fullprecision/<task>/`, probes: `results/phase2-10ep/` and `results/phase3-10ep/` on the GPU server (not in git). The
 classification bootstrap script is not in the repository. Segmentation: `features/segmentation/<task>/`,
-`results/phase4-10ep/`, made with `diagnose_segmentation.py --features` and `compare_segmentation.py`.
+`results/phase4-10ep/` to `results/phase6-10ep/` (the last holds Phases 6 and 7), made with `diagnose_segmentation.py --features` and `compare_segmentation.py`.

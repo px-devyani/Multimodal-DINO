@@ -80,6 +80,8 @@ def parse_args(argv=None):
                       help="extract: DINOv3 on RGB, Panopticon on these bands, or a finetuned model")
     step.add_argument("--diagnose", action="store_true", help="compare the extracted features")
     p.add_argument("--benchmark-dir", default=None, help="defaults to $GEO_BENCH_DIR/segmentation_v1.0")
+    p.add_argument("--gb2-dir", type=Path, default=Path.home() / "dataset" / "geobench2",
+                   help="folder with the GEO-Bench-2 downloads (cloudsen12, burn_scars, fotw, pastis)")
     p.add_argument("--weights", default=None, help="DINOv3 weights, with --features dino")
     p.add_argument("--adapter", type=Path, default=None, help="finetuned run folder, with --features adapter")
     p.add_argument("--which", default="teacher", choices=("teacher", "student"), help="with --features adapter")
@@ -401,7 +403,7 @@ def diagnose(task, folder: Path, args):
 
 def main(argv=None):
     args = parse_args(argv)
-    task = find_task(args.task, "segmentation_v1.0", args.benchmark_dir)
+    task = find_task(args.task, "segmentation_v1.0", args.benchmark_dir, args.gb2_dir)
     folder = args.out / "segmentation" / args.task
     (diagnose if args.diagnose else extract_all_splits)(task, folder, args)
 

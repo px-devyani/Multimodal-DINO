@@ -80,7 +80,7 @@ linear head on patch tokens (`diagnose_segmentation.py`, m-SA-crop-type):
 [docs/results/dino-panopticon-feature-diagnosis.md](docs/results/dino-panopticon-feature-diagnosis.md).
 
 A finetuned model on segmentation: `diagnose_segmentation.py --task <task> --features adapter --adapter <run>` extracts its
-patch tokens (`--adapter-bands rgb`: extra bands at 0), `--features dino` those of the DINOv3 it started from, and
+patch tokens (`--adapter-bands rgb`: extra bands at 0; `--gb2-dir`: folder of the GEO-Bench-2 files), `--features dino` those of the DINOv3 it started from, and
 `compare_segmentation.py` compares such token folders (mIoU, 95% intervals over places). Results:
 [docs/results/finetuned-10ep-vs-dino.md](docs/results/finetuned-10ep-vs-dino.md).
 

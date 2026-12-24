@@ -4,7 +4,7 @@
   [geobench2-s2-classification.md](../research/geobench2-s2-classification.md); GEO-Bench-2 paper, Table 2
   (arXiv 2511.15658)
 - **Related:** `dino-panopticon-all-datasets.md` (branch `panopticon-fusion`) (needs the same dataset readers)
-- **Status:** In progress (approved 2026-12-24)
+- **Status:** Done
 
 ## Goal
 One table that says, for every usable Sentinel-2 classification and segmentation task of GEO-Bench and
@@ -110,27 +110,27 @@ the monitor commit `b88267f`.
 - [x] Verify: full suite; m-SA-crop-type and m-cashew-plant, three rows each.
 
 ### Phase 5: CloudSEN12
-- [ ] Files: download, check bands, processing level, scale, labels and overlap between splits; record in
+- [x] Files: download, check bands, processing level, scale, labels and overlap between splits; record in
   `docs/research/`.
-- [ ] Tests first: reading image and mask from a small tortilla file made in the test; label mapping.
-- [ ] Changes: segmentation reader in `data_gb2.py`; one description.
-- [ ] Verify: full suite; the three rows.
+- [x] Tests first: reading image and mask from a small tortilla file made in the test; label mapping.
+- [x] Changes: segmentation reader in `data_gb2.py`; one description.
+- [x] Verify: full suite; the three rows.
 
 ### Phase 6: Burn Scars and Fields of the World
-- [ ] Files: download, check and record as in phase 5.
-- [ ] Tests first: missing bands are 0; the no-data label is ignored; the first of Fields of the World's two dates is used.
-- [ ] Changes: two descriptions.
-- [ ] Verify: full suite; the three rows.
+- [x] Files: download, check and record as in phase 5.
+- [x] Tests first: missing bands are 0; the no-data label is ignored; the first of Fields of the World's two dates is used.
+- [x] Changes: two descriptions.
+- [x] Verify: full suite; the three rows.
 
 ### Phase 7: PASTIS-R
-- [ ] Files: download, check and record.
-- [ ] Tests first: the date rule (fewest bright pixels in the growing season) picks the expected date.
-- [ ] Changes: reader for several dates; one description.
-- [ ] Verify: full suite; the three rows.
+- [x] Files: download, check and record.
+- [x] Tests first: the date rule (fewest bright pixels in the growing season) picks the expected date.
+- [x] Changes: reader for several dates; one description.
+- [x] Verify: full suite; the three rows.
 
 ### Phase 8: Summary
-- [ ] Changes: final table and conclusions in the results document; README.
-- [ ] Verify: numbers match the per-task files.
+- [x] Changes: final table and conclusions in the results document; README.
+- [x] Verify: numbers match the per-task files.
 
 ## Compute and disk
 - Classification: about 90,000 tiles per model. At the 373 tiles/s measured on this GPU that is about 4 minutes per
@@ -183,3 +183,21 @@ the monitor commit `b88267f`.
   - Added to the plan: wider head settings and raw band averages on m-SA-crop-type. The script is not in the repository.
   - Not done: moving the segmentation code to `main`. `dataset_specs.py` and the extraction in
     `diagnose_segmentation.py` still import from `panopticon.py`.
+- **Phase 5 (2026-12-24): done.** CloudSEN12: finetuned − baseline −1.5 [−2.6, −0.3] mIoU points on valid, 0.0 [−1.1, +1.0] on
+  test; the extra bands do not help. Files checked, see [geobench2-s2-segmentation.md](../research/geobench2-s2-segmentation.md):
+  sizes as in the paper, L2A, no place shared between splits. Full suite: 386 passed, 2 skipped on the server; 384 passed,
+  4 skipped on the Mac, which does not have the GEO-Bench-2 files.
+  - The zero padding (3 rows and 3 columns, labelled "clear") gets no label; the GEO-Bench-2 loader keeps it.
+  - `diagnose_segmentation.py` got `--gb2-dir`. The part of the reader that opens a tortilla file is now shared by the
+    classification and segmentation datasets.
+  - Added to the plan, as in phase 4: wider head settings and raw band averages. The script is not in the repository.
+- **Phases 6 to 8 (2026-12-24): done,** in one go, on the user's word to evaluate all remaining tasks. Finetuned − baseline on
+  test: Burn Scars −0.5 [−3.4, +2.5], Fields of the World −1.0 [−1.3, −0.7], PASTIS-R −0.1 [−0.7, +0.5]. Conclusion over all
+  tasks: [finetuned-10ep-vs-dino.md](../results/finetuned-10ep-vs-dino.md). Full suite: 395 passed, 2 skipped on the server; 390
+  passed, 7 skipped on the Mac, which does not have the files.
+  - PASTIS-R's date rule was made precise before any score: May to August 2019, and missing pixels count as cloudy.
+    Otherwise 572 patches would have got a date with missing pixels.
+  - Fields of the World: the +1,000 offset of 2022 is removed. Its first run was stopped and repeated, because the tiles of
+    India and Rwanda were joined into far too large places.
+  - Burn Scars: overlapping tiles of a split count as one place.
+  - Readers for Burn Scars and Fields of the World were needed too, not only descriptions.

@@ -1,7 +1,7 @@
 """One description per segmentation dataset: its channels, value scale, labels, tile size and places.
 
 Everything here was checked on the files, not taken from their stored names. What they hold and how it was
-checked: docs/research/geobench-s2-bands.md.
+checked: docs/research/geobench-s2-bands.md and docs/research/geobench2-s2-segmentation.md.
 """
 
 from collections.abc import Callable
@@ -96,6 +96,21 @@ def _cashew_place(sample_name: str) -> str:
     return str(int(sample_name.rsplit("_", 1)[1]) // 25)
 
 
+def _region(sample_name: str) -> str:
+    """ROI_<n>__<dates>_<tile> -> ROI_<n>"""
+    return sample_name.split("__")[0]
+
+
+def _first_part(sample_name: str) -> str:
+    """<place>_<tile number> -> <place>"""
+    return sample_name.split("_")[0]
+
+
+def _s2_channels(*stored: str) -> tuple[Channel, ...]:
+    """The channels of a file that stores these Sentinel-2 bands in this order."""
+    return tuple(Channel(band, i, S2_WAVELENGTHS_NM[band]) for i, band in enumerate(stored))
+
+
 # Storage order of Sentinel-2 in GEO-Bench files with 12 bands; a cloud probability band after them is not used.
 _S2_STORAGE = ("B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B8A", "B9", "B11", "B12")
 
@@ -129,6 +144,57 @@ DATASETS = {
         label_values=(1, 2, 3, 4, 5, 6),
         ignored_labels=(0,),  # "no data"
         place_of=_cashew_place,
+        indices={"NDVI": ("B8", "B4")},
+    ),
+    # GEO-Bench-2 (benchmarking.data_gb2.CloudSEN12), L2A.
+    "cloudsen12": DatasetSpec(
+        channels=tuple(Channel(b, _S2_STORAGE.index(b), S2_WAVELENGTHS_NM[b]) for b in BAND_ORDER),
+        rgb=RGB_BANDS,
+        to_reflectance=1.0,
+        tile=512,
+        class_names=("Clear", "Thick cloud", "Thin cloud", "Cloud shadow"),
+        label_values=(0, 1, 2, 3),
+        ignored_labels=(99,),  # the padding
+        place_of=_region,
+        indices={"NDVI": ("B8", "B4")},
+    ),
+    # Landsat 8 and Sentinel-2, made alike; described with Sentinel-2's band names.
+    "burn_scars": DatasetSpec(
+        channels=_s2_channels("B2", "B3", "B4", "B8A", "B11", "B12"),
+        rgb=RGB_BANDS,
+        to_reflectance=10_000.0,
+        tile=512,
+        class_names=("Not burned", "Burn scar"),
+        label_values=(0, 1),
+        ignored_labels=(-1,),
+        place_of=_first_part,
+        indices={"NBR": ("B8A", "B12")},  # burned ground
+    ),
+    "fotw": DatasetSpec(
+        channels=_s2_channels("B4", "B3", "B2", "B8"),
+        rgb=RGB_BANDS,
+        to_reflectance=1.0,
+        tile=256,
+        class_names=("Background", "Field", "Field boundary"),
+        label_values=(0, 1, 2),
+        ignored_labels=(3,),  # unknown: in Brazil, India and Rwanda only some fields are mapped
+        place_of=_without_last_part,
+        indices={"NDVI": ("B8", "B4")},
+    ),
+    "pastis": DatasetSpec(
+        channels=_s2_channels("B2", "B3", "B4", "B5", "B6", "B7", "B8", "B8A", "B11", "B12"),
+        rgb=RGB_BANDS,
+        to_reflectance=1.0,
+        tile=128,
+        class_names=(
+            "Background", "Meadow", "Soft winter wheat", "Corn", "Winter barley", "Winter rapeseed", "Spring barley",
+            "Sunflower", "Grapevine", "Beet", "Winter triticale", "Winter durum wheat",
+            "Fruits, vegetables, flowers", "Potatoes", "Leguminous fodder", "Soybeans", "Orchard", "Mixed cereal",
+            "Sorghum",
+        ),
+        label_values=tuple(range(19)),
+        ignored_labels=(19,),  # void
+        place_of=str,  # patches are at least 2.4 km apart
         indices={"NDVI": ("B8", "B4")},
     ),
 }
