@@ -1,0 +1,162 @@
+# Plan: 10-epoch finetuned checkpoint vs DINOv3 RGB on the Sentinel tasks
+- **Date:** 2026-12-24
+- **Research:** [geobench-s2-bands.md](../research/geobench-s2-bands.md),
+  [geobench2-s2-classification.md](../research/geobench2-s2-classification.md); GEO-Bench-2 paper, Table 2
+  (arXiv 2511.15658)
+- **Related:** [dino-panopticon-all-datasets.md](dino-panopticon-all-datasets.md) (needs the same dataset readers)
+- **Status:** In progress (approved 2026-12-24)
+
+## Goal
+One table that says, for every usable Sentinel-2 classification and segmentation task of GEO-Bench and
+GEO-Bench-2, whether the finetuned model is better than the original DINOv3 on RGB, and by how much.
+
+| | Weights | Input |
+|---|---|---|
+| Baseline | `dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth`, unchanged | RGB, fixed scale |
+| Finetuned | `lora3-rgbfrozen-nodrop-noanchor-cuda-10ep`, EMA teacher, step 3880 | the same RGB + 9 extra bands |
+| Finetuned, RGB only | the same | the same RGB, extra bands 0 |
+
+The third row separates what finetuning changed from what the extra bands add.
+
+It also answers the question that started this: did the patch features get worse (`erank_patch` 818 -> 776)?
+
+## Tasks
+
+| Task | Benchmark | Kind | Train / valid / test | Data | Phase |
+|---|---|---|---|---|---|
+| m-eurosat | v1 | classification, 10 classes | 2,000 / 1,000 / 1,000 | on the server | 2 |
+| m-brick-kiln | v1 | classification, 2 classes | as in the task files | on the server | 2 |
+| m-so2sat | v1 (v2's So2Sat is the same data) | classification, 17 classes | 19,992 / 986 / 986 | on the server | 2 |
+| m-bigearthnet | v1 | multi-label, 43 classes | 22,000 in all | on the server | 2 |
+| benv2 | v2 | multi-label, 19 classes | 20,000 / 4,000 / 4,000 | on the server | 2 |
+| TreeSatAI | v2 | multi-label, 15 classes | 4,000 / 1,000 / 2,000 (the paper says 20,000 / 4,000 / 4,000) | 1.8 GB | 3 |
+| m-SA-crop-type | v1 | segmentation, 9 classes | 5,000 in all | on the server | 4 |
+| m-cashew-plant | v1 | segmentation | 1,800 in all | on the server | 4, unreliable |
+| CloudSEN12 | v2 | segmentation, 4 classes | 4,000 / 535 / 975 | 9.9 GB | 5 |
+| Burn Scars | v2 | segmentation, 2 classes | 524 / 160 / 120 | 5.5 GB | 6 |
+| Fields of the World | v2 | segmentation, 2 or 3 classes (sources differ) | 4,000 / 1,000 / 2,000 | 4.0 GB | 6 |
+| PASTIS-R | v2 | segmentation, 19 classes | 1,455 / 482 / 496 | 53.4 GB | 7 |
+
+Facts about GEO-Bench-2 files not yet on the server come from the paper and earlier notes. Each file is checked first.
+
+## Out of scope
+- **KuroSiwo:** radar only. Neither model can read it.
+- **BioMassters** (regression) and **Substations** (instance segmentation): not classification or semantic segmentation.
+- **m-forestnet, ForestNet, Dynamic EarthNet:** the benchmark images are Landsat or Planet, not Sentinel.
+- Sentinel-1 bands and more than one date per tile: the finetuned model takes neither.
+- New training, other checkpoints, and matching published segmentation scores (a linear head is used on purpose).
+
+## Approach
+- **Classification needs little new code:** an option for the RGB-only row. `extract_features.py --adapter` and `--fixed-rgb`, then `evaluate.py`
+  (kNN once, linear probe with seeds 0, 1, 2) and `compare_results.py`, as for A0, A9 and P8. Settings are chosen
+  on valid, scores are on test. Both models' features are made on this GPU with full-precision convolutions.
+- **Segmentation reuses the diagnosis method:** frozen patch tokens, one linear head, settings picked on 20% of the
+  train places, seeds 0, 1, 2, mIoU on test, 95% interval from a paired bootstrap over places.
+- **The finetuned model's segmentation input** is the baseline's RGB plus the 9 extra bands z-scored with MMEarth's
+  statistics, exactly as in training. A band a dataset lacks is 0. Both models see the same tile size and patch grid.
+- **A small separate script** compares the feature sets. `diagnose_segmentation.py --diagnose` needs four Panopticon
+  sets, which this question does not.
+- **Dataset descriptions and readers are shared** with the Panopticon plan, so they are written once.
+- **Results by task, no single average as the headline:** m-bigearthnet and benv2 share a source, and tasks with
+  missing bands or a different sensor test something else than those with all bands.
+
+Not chosen: finetuning a segmentation decoder. It would score higher but hide what the frozen features hold.
+
+## Files to change
+
+| File | Change | Why |
+|---|---|---|
+| `benchmarking/scripts/extract_features.py` | `--adapter-bands rgb`: extra bands set to 0 | the RGB-only row |
+| `benchmarking/data_s2.py` | band layout of TreeSatAI | |
+| `benchmarking/segmentation.py` | input mode `finetuned` (12 channels) | the adapted model needs all bands |
+| `benchmarking/scripts/diagnose_segmentation.py` | `--features adapter --adapter <run>` | extract its patch tokens |
+| `benchmarking/scripts/compare_segmentation.py` | new | baseline vs finetuned, mIoU and interval |
+| `benchmarking/dataset_specs.py` | descriptions of the new datasets | bands, scale, labels, places |
+| `benchmarking/data_gb2.py` | read TreeSatAI, and image and mask of the segmentation files | today only benv2 |
+| `benchmarking/tests/test_segmentation.py`, `test_dataset_specs.py`, `test_data_gb2.py`, `test_data_s2.py`, `test_features.py`, `test_compare_segmentation.py` | extended or new | tests |
+| `docs/results/finetuned-10ep-vs-dino.md` | new | the result |
+| `README.md` | the new script and option | |
+
+`finetuning/lora.py`, `model.py` and `objective.py` are not touched.
+
+## Phases
+Every code phase runs the full test suite and ends with a report and a stop.
+
+### Phase 1: One code base
+The Mac had the segmentation work (`9508a44`, `41cb684`, and uncommitted `dataset_specs.py` changes). The server had
+the monitor commit `b88267f`.
+- [ ] Changes: commit the Mac's work, merge the server's commit, push to GitHub, bring the server to the same commit.
+- [ ] Verify: full suite on the Mac and on the server.
+
+### Phase 2: Classification, five tasks
+- [ ] Tests first: `--adapter-bands rgb` gives the features of the same tiles with the extra bands at 0; its feature
+  folder has its own name; without the option nothing changes.
+- [ ] Changes: `extract_features.py`.
+- [ ] Verify: full suite. Extract the three rows on the five tasks, then kNN and linear probe. The baseline reproduces
+  the published scores (for example m-so2sat 46.15 kNN, 55.1 linear) within the seed spread. Table written to
+  `docs/results/finetuned-10ep-vs-dino.md`.
+
+### Phase 3: TreeSatAI
+- [ ] Files: download 1.8 GB, check the split sizes (our earlier note and the paper differ), bands and labels.
+- [ ] Tests first: band order (B2, B3, B4, B8, B5, B6, B7, B8A, B11, B12, B1, B9); labels in the loader's class order.
+- [ ] Changes: `data_gb2.py`, `data_s2.py`.
+- [ ] Verify: full suite; the three rows.
+
+### Phase 4: Segmentation support, GEO-Bench v1
+- [ ] Tests first: the finetuned input equals `GeoBenchS2`'s channel order and scaling; a missing band is 0; its first
+  three channels equal the baseline's input; with an untrained adapter the tokens equal the baseline's; the comparison
+  is 0 for identical feature sets and positive for a better one.
+- [ ] Changes: `segmentation.py`, `diagnose_segmentation.py`, `compare_segmentation.py`.
+- [ ] Verify: full suite; m-SA-crop-type and m-cashew-plant, three rows each.
+
+### Phase 5: CloudSEN12
+- [ ] Files: download, check bands, processing level, scale, labels and overlap between splits; record in
+  `docs/research/`.
+- [ ] Tests first: reading image and mask from a small tortilla file made in the test; label mapping.
+- [ ] Changes: segmentation reader in `data_gb2.py`; one description.
+- [ ] Verify: full suite; the three rows.
+
+### Phase 6: Burn Scars and Fields of the World
+- [ ] Files: download, check and record as in phase 5.
+- [ ] Tests first: missing bands are 0; the no-data label is ignored; the first of Fields of the World's two dates is used.
+- [ ] Changes: two descriptions.
+- [ ] Verify: full suite; the three rows.
+
+### Phase 7: PASTIS-R
+- [ ] Files: download, check and record.
+- [ ] Tests first: the date rule (fewest bright pixels in the growing season) picks the expected date.
+- [ ] Changes: reader for several dates; one description.
+- [ ] Verify: full suite; the three rows.
+
+### Phase 8: Summary
+- [ ] Changes: final table and conclusions in the results document; README.
+- [ ] Verify: numbers match the per-task files.
+
+## Compute and disk
+- Classification: about 90,000 tiles per model. At the 373 tiles/s measured on this GPU that is about 4 minutes per
+  model for the forward passes; reading tiles and training the probes come on top and were not timed here.
+- Segmentation: m-SA-crop-type took 0.5 to 1.3 minutes per feature set and 11 minutes to diagnose seven sets. A 512 px
+  tile has four times the patches.
+- Downloads: 74.6 GB, of which PASTIS-R is 53.4 GB.
+
+## Risks
+- **The RGB-only row is not a model trained on RGB.** It was finetuned with 12 bands and sees 3, which may understate
+  what finetuning on RGB alone would give.
+- **TreeSatAI has 6 x 6 real pixels per tile,** a spectral signature and not an image. It says little about spatial features.
+- **Input unlike training.** The model was finetuned on L2A Sentinel-2. L1C data, HLS (30 m, 6 bands) and Fields of the
+  World (RGB + NIR only) differ, and most extra bands are 0 there. A loss on those says little about L2A tasks.
+- **m-SA-crop-type's scale is inferred,** not documented. A wrong scale hurts the z-scored bands of the finetuned model
+  more than the clipped RGB.
+- **m-cashew-plant is leaky:** train and test show the same ground, and B8A is a copy of B8. It is run and marked, and kept out of the conclusions.
+- **Small test sets:** Burn Scars has 120 tiles. Accuracy on about 1,000 tiles has a standard error up to 1.6 points.
+- **One training run:** differences of 1 to 2 points could come from the training seed.
+- **Many comparisons:** some intervals exclude 0 by chance, so look for a pattern over tasks.
+
+## Decisions (2026-12-24)
+1. Code is joined through GitHub (`panopticon-fusion`), then both machines are brought to the same commit.
+2. m-cashew-plant is run and marked as unreliable, outside the conclusions.
+3. TreeSatAI is included.
+4. The finetuned model on RGB only is a third row everywhere.
+5. PASTIS-R is included, last.
+
+## Progress log
