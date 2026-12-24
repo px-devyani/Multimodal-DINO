@@ -13,6 +13,22 @@ DEFAULT_DINOV3_REPO = Path(__file__).resolve().parents[1] / "third_party" / "din
 _VITL_KNOWN_HASHES = ("-eadcf0ff.pth", "-8aa4cbdd.pth")
 
 
+def default_device() -> str:
+    """The fastest device this machine has: an NVIDIA GPU, the Apple GPU, or the CPU."""
+    if torch.cuda.is_available():
+        return "cuda"
+    return "mps" if torch.backends.mps.is_available() else "cpu"
+
+
+def use_full_precision_convolutions() -> None:
+    """Make features from an NVIDIA GPU match those from the CPU and the Apple GPU.
+
+    PyTorch lets CUDA convolutions round to TF32 by default. The error starts in the patch embedding and grows
+    over the blocks, to about 0.1 on features with a spread of about 1. No effect on other devices.
+    """
+    torch.backends.cudnn.allow_tf32 = False
+
+
 def _is_url(weights: str) -> bool:
     return urlparse(weights).scheme in ("https", "http", "file")
 

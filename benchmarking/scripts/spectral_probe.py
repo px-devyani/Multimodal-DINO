@@ -46,7 +46,7 @@ from benchmarking.spectral_probe import (  # noqa: E402
     zero_extra_bands,
 )
 from finetuning.data import extra_band_stats  # noqa: E402
-from misc.backbone import load_backbone  # noqa: E402
+from misc.backbone import default_device, load_backbone, use_full_precision_convolutions  # noqa: E402
 
 MODELS = ("baseline", "finetuned", "finetuned_zeroed")
 SPLITS = ("train", "valid", "test")
@@ -62,7 +62,7 @@ def parse_args(argv=None):
     p.add_argument("--model", default="dinov3_vitl16")
     p.add_argument("--adapter", type=Path, required=True, help="finetuned run folder (config.json, checkpoint.pt)")
     p.add_argument("--which", default="teacher", choices=("teacher", "student"))
-    p.add_argument("--device", default="mps" if torch.backends.mps.is_available() else "cpu")
+    p.add_argument("--device", default=default_device())
     p.add_argument("--batch-size", type=int, default=32)
     p.add_argument("--size", type=int, default=224)
     p.add_argument("--n-train", type=int, default=2000, help="train tiles, evenly spaced over the split")
@@ -158,6 +158,7 @@ def to_markdown(results: dict) -> str:
 
 def main(argv=None):
     args = parse_args(argv)
+    use_full_precision_convolutions()
     task = find_task(args.task, args.benchmark, args.benchmark_dir, args.gb2_dir)
     finetuned, config, step = load_adapted(args.adapter, args.which, args.device)
     tag = f"{args.adapter.name}-{args.which}-step{step}-n{args.n_train}-p{args.patches_per_tile}-s{args.size}"
