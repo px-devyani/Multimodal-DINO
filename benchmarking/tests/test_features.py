@@ -245,6 +245,36 @@ def test_adapter_features_use_all_bands_and_are_named_after_run_model_and_step(t
     assert not np.allclose(teacher_feats["cls"], student_feats["cls"], atol=1e-5)
 
 
+def test_adapter_on_rgb_only_sees_zero_extra_bands_and_gets_its_own_folder(tmp_path, monkeypatch):
+    import pytest
+
+    script = load_extract_script()
+    run, _, teacher = make_run(tmp_path)
+    sizes = {"train": 4, "valid": 2, "test": 3}
+    monkeypatch.setattr(script, "find_task", lambda *a: fake_eurosat_task(sizes))
+    out = tmp_path / "features"
+    common = ["--task", "m-eurosat", "--device", "cpu", "--size", "32", "--batch-size", "2", "--out", str(out)]
+    script.main([*common, "--adapter", str(run)])
+    script.main([*common, "--adapter", str(run), "--adapter-bands", "rgb"])
+
+    from benchmarking.data_s2 import GeoBenchS2
+    from finetuning.data import extra_band_stats
+
+    dataset = GeoBenchS2(fake_eurosat_task(sizes).get_dataset("test"), "m-eurosat", *extra_band_stats(tmp_path), size=32)
+    x = torch.stack([dataset[i][0] for i in range(3)])
+    x[:, 3:] = 0
+    with torch.no_grad():
+        want = teacher.forward_features(x)["x_norm_clstoken"]
+    rgb = load_features(out / "m-eurosat" / "run_a-teacher-step7-rgbonly-size32" / "test.npz")
+    every = load_features(out / "m-eurosat" / "run_a-teacher-step7-size32" / "test.npz")
+    np.testing.assert_allclose(rgb["cls"], want.numpy(), atol=1e-5)
+    np.testing.assert_array_equal(rgb["labels"], every["labels"])
+    assert not np.allclose(rgb["cls"], every["cls"], atol=1e-5)
+
+    with pytest.raises(SystemExit):
+        script.parse_args(["--task", "m-eurosat", "--fixed-rgb", "--adapter-bands", "rgb"])
+
+
 def test_fixed_rgb_runs_the_plain_backbone_on_the_finetuning_rgb(tmp_path, monkeypatch):
     import pytest
 

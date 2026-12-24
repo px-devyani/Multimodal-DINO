@@ -60,6 +60,8 @@ into `W` px windows, runs the model on each and averages the features (folder na
 ```
 Omit `--weights` for a random-init pipeline check. This writes `features/<task>/stats.json` and
 `features/<task>/<model>-<weights>/{train,valid,test}.npz`.
+`--adapter <run>` extracts a finetuned model's features from all Sentinel-2 bands; `--adapter-bands rgb` sets the
+extra bands to 0. `--fixed-rgb` is the baseline to compare with: plain DINOv3 on the same RGB.
 `--panopticon` runs the Panopticon foundation model on all Sentinel-2 bands of the task instead (the first run
 downloads its code and weights from GitHub); features go to `features/<task>/panopticon_vitb14-allbands/`.
 

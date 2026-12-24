@@ -3,7 +3,7 @@
 - **Research:** [geobench-s2-bands.md](../research/geobench-s2-bands.md),
   [geobench2-s2-classification.md](../research/geobench2-s2-classification.md); GEO-Bench-2 paper, Table 2
   (arXiv 2511.15658)
-- **Related:** [dino-panopticon-all-datasets.md](dino-panopticon-all-datasets.md) (needs the same dataset readers)
+- **Related:** `dino-panopticon-all-datasets.md` (branch `panopticon-fusion`) (needs the same dataset readers)
 - **Status:** In progress (approved 2026-12-24)
 
 ## Goal
@@ -89,10 +89,10 @@ the monitor commit `b88267f`.
 - [x] Verify: full suite on the Mac and on the server.
 
 ### Phase 2: Classification, five tasks
-- [ ] Tests first: `--adapter-bands rgb` gives the features of the same tiles with the extra bands at 0; its feature
+- [x] Tests first: `--adapter-bands rgb` gives the features of the same tiles with the extra bands at 0; its feature
   folder has its own name; without the option nothing changes.
-- [ ] Changes: `extract_features.py`.
-- [ ] Verify: full suite. Extract the three rows on the five tasks, then kNN and linear probe. The baseline reproduces
+- [x] Changes: `extract_features.py`.
+- [x] Verify: full suite. Extract the three rows on the five tasks, then kNN and linear probe. The baseline reproduces
   the published scores (for example m-so2sat 46.15 kNN, 55.1 linear) within the seed spread. Table written to
   `docs/results/finetuned-10ep-vs-dino.md`.
 
@@ -162,3 +162,8 @@ the monitor commit `b88267f`.
 ## Progress log
 - **Phase 1 (2026-12-24): done.** Merged without conflicts in `17eba88`. Full suite on the Mac and on the server: 366
   passed, 2 skipped on each. The server has no access to GitHub, so it gets the pushed commits from the Mac over SSH.
+- **Phase 2 (2026-12-24): done.** Full suite on the server: 367 passed, 2 skipped (one new test). Baseline within 0.11
+  points of the published scores. Finetuned vs baseline, linear probe: m-so2sat +3.2, m-bigearthnet −1.7, benv2 −0.7, the
+  other two within noise. The extra bands add almost nothing. Details: [finetuned-10ep-vs-dino.md](../results/finetuned-10ep-vs-dino.md).
+  - `ZeroExtraBands` went into `data_s2.py`, next to `RGBOnly`; the plan had only named `extract_features.py` for it.
+  - Extraction took 12 minutes for ten jobs side by side, limited by reading tiles in one process per job.
