@@ -104,6 +104,13 @@ kernel for the extra bands. At step 0 the model equals plain DINOv3 on RGB exact
   75 MB), `config.json`, and `log.jsonl` with one line per step. Every `--eval-every` steps a `holdout` line
   gives the loss on held-out regions and `extra_band_effect_*`: how much the features change when the extra
   bands are zeroed (0 = the extra bands are ignored).
+- `--monitor-every N` measures the teacher's last-layer features at step 0 and every N steps (`monitor` lines in
+  `log.jsonl`, `monitor/*` in MLflow; `finetuning/monitor.py`). `erank_cls` and `erank_patch`: effective rank of
+  the CLS and patch tokens on the hold-out tiles; a sharp fall means collapse. With
+  `--knn-dir <GEO-Bench>/classification_v1.0` also `knn_val_acc`, the kNN accuracy on m-so2sat's valid split
+  (`--knn-task`, `--knn-k`), and `erank_cls_knn` on its train tiles; kNN that stops rising means saturation.
+  Each erank also comes as `*_pct`, its percentage of the largest possible value (the feature dimension).
+  Compare effective ranks only within the same tiles and features. Off by default.
 - `--stop-at N` stops after step N so the run can be resumed later; `--help` lists all settings.
 
 Loading the finetuned model (the teacher's adapter is the one to use, as in DINO):

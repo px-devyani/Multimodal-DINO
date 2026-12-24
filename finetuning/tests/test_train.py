@@ -510,3 +510,72 @@ def test_untracked_run_does_not_import_mlflow_or_write_a_store(data_dir, tmp_pat
     assert "mlflow imported: False" in result.stdout
     assert list(cwd.iterdir()) == []
     assert not (tmp_path / "run" / "mlflow_run_id.txt").exists()
+
+
+def monitor_lines(out):
+    return [line for line in read_log(out) if "monitor" in line]
+
+
+def test_monitoring_is_off_by_default(train, data_dir, tmp_path):
+    out = tmp_path / "run"
+    train.main(run_args(data_dir, out, "--steps", "1"))
+    assert monitor_lines(out) == []
+
+
+def test_monitoring_logs_erank_from_step_0_and_does_not_change_the_training(train, data_dir, tmp_path):
+    train.main(run_args(data_dir, tmp_path / "plain", "--steps", "4"))
+    out = tmp_path / "monitored"
+    train.main(run_args(data_dir, out, "--steps", "4", "--monitor-every", "2"))
+
+    lines = monitor_lines(out)
+    assert [line["step"] for line in lines] == [0, 2, 4]
+    for line in lines:
+        # no kNN without --knn-dir
+        assert set(line["monitor"]) == {"erank_cls", "erank_cls_pct", "erank_patch", "erank_patch_pct"}
+        assert line["monitor"]["erank_patch"] > 1
+
+    losses = lambda run: [line["loss"] for line in read_log(run) if "loss" in line]  # noqa: E731
+    assert losses(out) == losses(tmp_path / "plain")
+    assert_same_checkpoints(tmp_path / "plain", out, atol=0)
+
+
+def test_a_resumed_run_does_not_repeat_the_step_0_check(train, data_dir, tmp_path):
+    out = tmp_path / "run"
+    args = ["--steps", "4", "--monitor-every", "2"]
+    train.main(run_args(data_dir, out, *args, "--stop-at", "2"))
+    train.main(run_args(data_dir, out, *args, "--resume"))
+    assert [line["step"] for line in monitor_lines(out)] == [0, 2, 4]
+
+
+def test_monitoring_with_knn_goes_to_the_log_and_to_mlflow(train, data_dir, tmp_path, monkeypatch):
+    import finetuning.monitor
+    from benchmarking.tests.test_data import FakeGeobenchDataset
+    from finetuning.tests.test_monitor import so2sat_sample
+
+    class FakeTask:
+        def get_dataset(self, split):
+            assert split in ("train", "valid")  # never the test split
+            return FakeGeobenchDataset([so2sat_sample(label) for label in (0, 1, 2)])
+
+    monkeypatch.setattr(finetuning.monitor, "find_knn_task", lambda name, folder: FakeTask())
+    out, uri = tmp_path / "run", f"sqlite:///{tmp_path / 'mlflow.db'}"
+    train.main(tracked_args(data_dir, out, uri, "--steps", "2", "--monitor-every", "2", "--knn-dir", "x", "--knn-k", "1"))
+
+    lines = monitor_lines(out)
+    eranks = {"erank_cls", "erank_patch", "erank_cls_knn"}
+    names = eranks | {f"{name}_pct" for name in eranks} | {"knn_val_acc"}
+    assert all(set(line["monitor"]) == names for line in lines)
+    assert all(0 <= line["monitor"]["knn_val_acc"] <= 1 for line in lines)  # its value: test_monitor.py
+    client, runs = tracked_runs(uri)
+    for name in names:
+        history = client.get_metric_history(runs[0].info.run_id, f"monitor/{name}")
+        assert [m.step for m in history] == [0, 2], name
+        assert [m.value for m in history] == pytest.approx([line["monitor"][name] for line in lines]), name
+
+
+@pytest.mark.parametrize(
+    "extra", [["--monitor-every", "-1"], ["--knn-task", "m-bigearthnet"], ["--knn-k", "0"], ["--knn-dir", "x"]]
+)
+def test_bad_monitor_settings_are_rejected(train, extra):
+    with pytest.raises(SystemExit):
+        train.parse_args(["--out", "x", *extra])
