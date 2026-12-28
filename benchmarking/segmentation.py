@@ -61,10 +61,13 @@ class SegmentationTiles(Dataset):
     RGB, then finetuning.data.EXTRA_BANDS z-scored with mean and std, one value for each of these bands (MMEarth's
     statistics); a band the dataset lacks is zero, and in "finetuned-rgb" all of them are. The others are Panopticon's:
     every band z-scored with mean and std, which always hold one value for each band of the description. chn_ids: the
-    bands' codes.
+    bands' codes. rgb_mean and rgb_std normalise the RGB of "fixedrgb" and "finetuned", as in benchmarking.data_s2.GeoBenchS2.
     """
 
-    def __init__(self, geobench_dataset, task: str, mean=None, std=None, *, size: int, bands: str = "all"):
+    def __init__(
+        self, geobench_dataset, task: str, mean=None, std=None, *, size: int, bands: str = "all",
+        rgb_mean=SAT_MEAN, rgb_std=SAT_STD,
+    ):
         self.ds, self.task, self.size, self.spec = geobench_dataset, task, size, DATASETS[task]
         self.finetuned = bands in ("finetuned", "finetuned-rgb")
         self.fixed_rgb = self.finetuned or bands == "fixedrgb"
@@ -75,6 +78,7 @@ class SegmentationTiles(Dataset):
             keep = self.extra_rows if self.finetuned else [self.spec.names.index(band) for band in self.bands]
             self.mean = np.asarray(mean, dtype=np.float32)[keep, None, None]
             self.std = np.asarray(std, dtype=np.float32)[keep, None, None]
+        self.rgb_mean, self.rgb_std = (np.asarray(v, dtype=np.float32)[:, None, None] for v in (rgb_mean, rgb_std))
         self.chn_ids = torch.tensor(self.spec.codes(self.bands), dtype=torch.float32)
 
     def __len__(self) -> int:
@@ -84,7 +88,7 @@ class SegmentationTiles(Dataset):
         sample = self.ds[i]
         raw = raw_bands(sample, self.task, self.bands)
         if self.fixed_rgb:
-            x = (rgb_to_unit(raw) - np.float32(SAT_MEAN)[:, None, None]) / np.float32(SAT_STD)[:, None, None]
+            x = (rgb_to_unit(raw) - self.rgb_mean) / self.rgb_std
         else:
             x = self._z_scored(raw)
         if self.finetuned:

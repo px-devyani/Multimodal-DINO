@@ -41,7 +41,7 @@ sys.path.insert(0, str(ROOT))  # so `benchmarking` and `misc` import when run as
 import torch  # noqa: E402
 
 from misc.backbone import default_device, load_backbone, use_full_precision_convolutions  # noqa: E402
-from benchmarking.data import IMAGENET_MEAN, IMAGENET_STD, SAT_MEAN, SAT_STD, GeoBenchRGB, sample_to_rgb  # noqa: E402
+from benchmarking.data import RGB_NORMS, GeoBenchRGB, sample_to_rgb  # noqa: E402
 from benchmarking.data_gb2 import GB2_TASKS, find_gb2_task  # noqa: E402
 from benchmarking.data_s2 import GeoBenchS2, RGBOnly, ZeroExtraBands  # noqa: E402
 from benchmarking.features import cached_extract, load_or_compute_stats  # noqa: E402
@@ -54,8 +54,6 @@ from finetuning.model import build_model, load_trainable_state_dict  # noqa: E40
 
 SPLITS = ("train", "valid", "test")
 DEFAULT_SIZE = 224
-# --norm: the RGB mean and std the backbone was trained with.
-RGB_NORMS = {"sat": (SAT_MEAN, SAT_STD), "imagenet": (IMAGENET_MEAN, IMAGENET_STD)}
 
 
 def parse_args(argv=None):
@@ -78,7 +76,8 @@ def parse_args(argv=None):
                    help="with --adapter: every band, or RGB with the extra bands set to 0")
     p.add_argument("--fixed-rgb", action="store_true", help="plain backbone on the RGB of the finetuning preprocessing")
     p.add_argument("--norm", default="sat", choices=tuple(RGB_NORMS),
-                   help="with --fixed-rgb: RGB normalisation; imagenet for the web (LVD-1689M) weights")
+                   help="with --fixed-rgb: RGB normalisation; imagenet for the web (LVD-1689M) weights. "
+                        "A finetuned model gets the one it was trained with")
     p.add_argument("--mmearth", default=str(ROOT / "data" / "mmearth" / "data_100k_v001"),
                    help="folder with MMEarth's band statistics; with --adapter the run's own data folder is used")
     p.add_argument("--panopticon", action="store_true",
@@ -167,16 +166,18 @@ def extract_all_bands(args, task) -> None:
         if args.adapter_bands == "rgb":
             tag += "-rgbonly"
         mean, std = extra_band_stats(config["data"])
+        norm = config.get("norm", "sat")  # absent in runs from before train.py had --norm
         get_model = lambda: model  # noqa: E731
     else:
         tag = f"{args.model}-{Path(args.weights).stem if args.weights else 'random'}-fixedrgb"
         if args.norm != "sat":  # the default keeps the folder name it always had
             tag += f"-{args.norm}norm"
         mean, std = extra_band_stats(args.mmearth)
+        norm = args.norm
         get_model = functools.cache(lambda: load_backbone(args.model, weights=args.weights, device=args.device))
     tag += size_suffix(args)
 
-    rgb_mean, rgb_std = RGB_NORMS[args.norm]
+    rgb_mean, rgb_std = RGB_NORMS[norm]
     for split in SPLITS:
         dataset = GeoBenchS2(
             task.get_dataset(split=split), args.task, mean, std, size=args.size, rgb_mean=rgb_mean, rgb_std=rgb_std

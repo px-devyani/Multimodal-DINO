@@ -365,6 +365,50 @@ def test_anchor_weight_defaults_to_zero_and_cannot_change_on_resume(train, data_
     assert [line["step"] for line in read_log(out)] == [1, 2, 3, 4]
 
 
+def test_norm_reaches_the_training_holdout_and_monitor_tiles_and_is_saved(train, data_dir, tmp_path, monkeypatch):
+    used = []
+
+    def spy(name):
+        original = getattr(train, name)
+
+        def wrapped(*args, **kwargs):
+            used.append((name, kwargs.get("split"), kwargs["norm"]))
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(train, name, wrapped)
+
+    spy("MMEarthS2")
+    spy("Monitor")
+    out = tmp_path / "run"
+    train.main(run_args(data_dir, out, "--steps", "1", "--norm", "imagenet", "--eval-every", "1", "--monitor-every", "1"))
+
+    assert used == [("MMEarthS2", "train", "imagenet"), ("MMEarthS2", "holdout", "imagenet"), ("Monitor", None, "imagenet")]
+    assert json.loads((out / "config.json").read_text())["norm"] == "imagenet"
+    assert train.parse_args(["--out", "x"]).norm == "sat"
+
+
+def test_web_weights_need_the_imagenet_norm(train, capsys):
+    web = ["--out", "x", "--weights", "weights/dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth"]
+    with pytest.raises(SystemExit):
+        train.parse_args(web)
+    assert "--norm imagenet" in capsys.readouterr().err
+    assert train.parse_args([*web, "--norm", "imagenet"]).norm == "imagenet"
+    assert train.parse_args(["--out", "x", "--weights", "weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth"]).norm == "sat"
+
+
+def test_norm_cannot_change_on_resume_and_runs_from_before_it_are_sat(train, data_dir, tmp_path):
+    out = tmp_path / "old"
+    train.main(run_args(data_dir, out, "--steps", "4", "--stop-at", "2"))
+    config = json.loads((out / "config.json").read_text())
+    del config["norm"]  # as the script wrote it before --norm existed
+    (out / "config.json").write_text(json.dumps(config))
+
+    with pytest.raises(ValueError, match="norm"):
+        train.main(run_args(data_dir, out, "--steps", "4", "--resume", "--norm", "imagenet"))
+    train.main(run_args(data_dir, out, "--steps", "4", "--resume"))
+    assert [line["step"] for line in read_log(out)] == [1, 2, 3, 4]
+
+
 def test_patch_size_must_be_positive(train):
     with pytest.raises(SystemExit):
         train.parse_args(["--out", "x", "--patch-size", "0"])

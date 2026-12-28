@@ -18,6 +18,7 @@ import torch.nn.functional as F
 from torch import Tensor
 from torch.utils.data import DataLoader
 
+from benchmarking.data import RGB_NORMS
 from benchmarking.data_s2 import MULTILABEL_TASKS, S2_LAYOUTS, GeoBenchS2
 from benchmarking.probes import _knn_predict
 from finetuning.data import MMEarthS2, extra_band_stats
@@ -65,13 +66,16 @@ def find_knn_task(name: str, folder: str):
     raise ValueError(f"Task {name!r} not found in {folder}")
 
 
-def load_tiles(geobench_dataset, task: str, extra_mean, extra_std, workers: int) -> tuple[Tensor, Tensor]:
+def load_tiles(
+    geobench_dataset, task: str, extra_mean, extra_std, workers: int, norm: str = "sat"
+) -> tuple[Tensor, Tensor]:
     """All tiles of a split as (N, 12, H, W) at their stored size, and their labels.
 
     Resizing to KNN_SIZE waits until a batch is used: m-so2sat takes 1 GB at 32 px and 50 GB at 224 px.
     """
     size = geobench_dataset[0].bands[0].data.shape[0]
-    dataset = GeoBenchS2(geobench_dataset, task, extra_mean, extra_std, size=size)
+    rgb_mean, rgb_std = RGB_NORMS[norm]
+    dataset = GeoBenchS2(geobench_dataset, task, extra_mean, extra_std, size=size, rgb_mean=rgb_mean, rgb_std=rgb_std)
     batches = list(DataLoader(dataset, batch_size=BATCH_SIZE, num_workers=workers))
     return torch.cat([x for x, _ in batches]), torch.cat([y for _, y in batches])
 
@@ -114,18 +118,23 @@ def collect_features(
 
 
 class Monitor:
-    """Holds the tiles in memory; measure(model) gives the numbers. Without knn_dir only the hold-out ones."""
+    """Holds the tiles in memory; measure(model) gives the numbers. Without knn_dir only the hold-out ones.
+    norm: the RGB normalisation of the training (finetuning.data.MMEarthS2)."""
 
-    def __init__(self, data_root, device: str, knn_dir=None, knn_task: str = "m-so2sat", k: int = 20, workers: int = 0):
+    def __init__(
+        self, data_root, device: str, knn_dir=None, knn_task: str = "m-so2sat", k: int = 20, workers: int = 0,
+        norm: str = "sat",
+    ):
         self.device, self.k = device, k
-        holdout = MMEarthS2(data_root, split="holdout")
+        holdout = MMEarthS2(data_root, split="holdout", norm=norm)
         self.holdout = torch.stack([holdout[i] for i in range(len(holdout))])
         self.knn = None
         if knn_dir:
             task = find_knn_task(knn_task, knn_dir)
             mean, std = extra_band_stats(data_root)
             self.knn = [
-                load_tiles(task.get_dataset(split=split), knn_task, mean, std, workers) for split in ("train", "valid")
+                load_tiles(task.get_dataset(split=split), knn_task, mean, std, workers, norm)
+                for split in ("train", "valid")
             ]
 
     def measure(self, model) -> dict[str, float]:

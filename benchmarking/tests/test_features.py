@@ -323,6 +323,32 @@ def test_norm_imagenet_gets_its_own_feature_folder_and_only_works_with_fixed_rgb
         script.parse_args(["--task", "m-eurosat", "--adapter", str(run), "--norm", "imagenet"])
 
 
+def test_adapter_features_use_the_norm_the_run_was_trained_with(tmp_path, monkeypatch):
+    from benchmarking.data import IMAGENET_MEAN, IMAGENET_STD, SAT_MEAN, SAT_STD
+    from benchmarking.data_s2 import GeoBenchS2
+    from finetuning.data import extra_band_stats
+
+    script = load_extract_script()
+    run, _, teacher = make_run(tmp_path)
+    config = json.loads((run / "config.json").read_text())
+    assert "norm" not in config  # a run from before train.py had --norm
+    sizes = {"train": 4, "valid": 2, "test": 3}
+    monkeypatch.setattr(script, "find_task", lambda *a: fake_eurosat_task(sizes))
+
+    for saved, mean, std in (({}, SAT_MEAN, SAT_STD), ({"norm": "imagenet"}, IMAGENET_MEAN, IMAGENET_STD)):
+        (run / "config.json").write_text(json.dumps({**config, **saved}))
+        out = tmp_path / f"features-{len(saved)}"
+        script.main(["--task", "m-eurosat", "--device", "cpu", "--size", "32", "--out", str(out), "--adapter", str(run)])
+
+        dataset = GeoBenchS2(fake_eurosat_task(sizes).get_dataset("test"), "m-eurosat", *extra_band_stats(tmp_path),
+                             size=32, rgb_mean=mean, rgb_std=std)
+        with torch.no_grad():
+            want = teacher.forward_features(torch.stack([dataset[i][0] for i in range(3)]))["x_norm_patchtokens"].mean(dim=1)
+        got = load_features(out / "m-eurosat" / "run_a-teacher-step7-size32" / "test.npz")
+        # The patch mean: the CLS token of the tiny random model hardly reacts to the image.
+        np.testing.assert_allclose(got["patch_mean"], want.numpy(), atol=1e-4)
+
+
 # ---- input size and windows (pixel-scale sweep) ----
 
 

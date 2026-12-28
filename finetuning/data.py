@@ -1,7 +1,7 @@
 """MMEarth Sentinel-2 samples as [R, G, B, extra bands] tensors for finetuning DINOv3.
 
-RGB is scaled from reflectance to [0, 1] with a fixed factor and then normalised with the SAT mean/std, so the
-frozen DINOv3 weights see normally exposed images. The other bands are z-scored with MMEarth's band stats.
+RGB is scaled from reflectance to [0, 1] with a fixed factor and then normalised with the mean/std the DINOv3
+weights were trained with (SAT by default), so they see normally exposed images. The other bands are z-scored with MMEarth's band stats.
 """
 
 import json
@@ -12,7 +12,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
-from benchmarking.data import SAT_MEAN, SAT_STD
+from benchmarking.data import RGB_NORMS
 
 # Order of the 13 channels in MMEarth's "sentinel2" array (MMEarth-train MODALITIES.py). B8A comes before B8.
 S2_BANDS = ("B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8A", "B8", "B9", "B10", "B11", "B12")
@@ -133,9 +133,12 @@ class MMEarthS2(Dataset):
 
     No-data pixels are 0 in the extra bands, so they add nothing to the extra-band patch tokens.
     Tiles that are almost entirely saturated white are left out unless drop_saturated is False.
+    norm: the RGB mean and std, a name in RGB_NORMS: "sat" for the satellite weights, "imagenet" for the web weights.
     """
 
-    def __init__(self, root, split: str = "train", s2_type: str = "l2a", drop_saturated: bool = True):
+    def __init__(
+        self, root, split: str = "train", s2_type: str = "l2a", drop_saturated: bool = True, norm: str = "sat"
+    ):
         self.root = Path(root)
         self.h5_path = _one_file(self.root, "*.h5")
         self.rows = select_rows(self.root, split, s2_type)
@@ -145,8 +148,7 @@ class MMEarthS2(Dataset):
 
         mean, std = extra_band_stats(self.root, s2_type)
         self.extra_mean, self.extra_std = mean[:, None, None], std[:, None, None]
-        self.sat_mean = np.asarray(SAT_MEAN, dtype=np.float32)[:, None, None]
-        self.sat_std = np.asarray(SAT_STD, dtype=np.float32)[:, None, None]
+        self.rgb_mean, self.rgb_std = (np.asarray(v, dtype=np.float32)[:, None, None] for v in RGB_NORMS[norm])
         self._h5 = None  # opened on first read, so each DataLoader worker gets its own handle
 
     def __len__(self) -> int:
@@ -166,7 +168,7 @@ class MMEarthS2(Dataset):
     def __getitem__(self, i: int) -> torch.Tensor:
         raw = self.raw_s2(i).astype(np.float32)
 
-        rgb = (rgb_to_unit(raw[RGB_IDX]) - self.sat_mean) / self.sat_std
+        rgb = (rgb_to_unit(raw[RGB_IDX]) - self.rgb_mean) / self.rgb_std
 
         extra_raw = raw[EXTRA_IDX]
         extra = (extra_raw - self.extra_mean) / self.extra_std

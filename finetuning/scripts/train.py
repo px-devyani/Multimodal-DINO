@@ -26,6 +26,7 @@ With --mlflow-experiment the settings and the numbers of log.jsonl also go to ML
 Example:
     python finetuning/scripts/train.py --weights weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth \
         --device mps --out weights/finetuned/smoke
+The web weights (dinov3_vitl16_pretrain_lvd1689m-8aa4cbdd.pth) need --norm imagenet.
 """
 
 import argparse
@@ -45,6 +46,7 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from torch.utils.data import DataLoader  # noqa: E402
 
+from benchmarking.data import RGB_NORMS  # noqa: E402
 from finetuning.data import EXTRA_BANDS, MMEarthS2  # noqa: E402
 from finetuning.model import build_model, load_trainable_state_dict, trainable_state_dict  # noqa: E402
 from finetuning.monitor import KNN_TASKS, Monitor  # noqa: E402
@@ -53,7 +55,7 @@ from finetuning.tracking import NullTracker, start_run  # noqa: E402
 from misc.backbone import load_backbone  # noqa: E402
 
 # A resumed run must use the same values for these as the run it continues.
-RESUME_KEYS = ("model", "lora_blocks", "train_rgb", "patch_size", "band_dropout", "anchor_weight", "rank", "alpha", "steps", "batch_size", "micro_batch", "lr", "weight_decay", "warmup", "ema", "seed")
+RESUME_KEYS = ("model", "norm", "lora_blocks", "train_rgb", "patch_size", "band_dropout", "anchor_weight", "rank", "alpha", "steps", "batch_size", "micro_batch", "lr", "weight_decay", "warmup", "ema", "seed")
 
 
 def parse_args(argv=None):
@@ -61,6 +63,8 @@ def parse_args(argv=None):
     p.add_argument("--data", default=str(ROOT / "data" / "mmearth" / "data_100k_v001"))
     p.add_argument("--model", default="dinov3_vitl16")
     p.add_argument("--weights", default=None, help="DINOv3 .pth file; omit for random weights (tests only)")
+    p.add_argument("--norm", default="sat", choices=tuple(RGB_NORMS),
+                   help="RGB normalisation: sat for the satellite (SAT-493M) weights, imagenet for the web (LVD-1689M) weights")
     p.add_argument("--out", required=True, help="output folder, e.g. weights/finetuned/<run>")
     p.add_argument("--device", default="cpu")
     p.add_argument("--lora-blocks", type=int, default=0, help="LoRA in the first N blocks; 0 = none, up to all")
@@ -94,6 +98,8 @@ def parse_args(argv=None):
     p.add_argument("--mlflow-uri", default=None, help="MLflow store; default sqlite:///<repo>/mlflow.db")
     p.add_argument("--run-name", default=None, help="name of the MLflow run; default the name of the --out folder")
     args = p.parse_args(argv)
+    if args.weights and "lvd1689m" in Path(args.weights).name and args.norm != "imagenet":
+        p.error("the web (LVD-1689M) weights need --norm imagenet")
     if args.lora_blocks < 0:
         p.error("--lora-blocks must be 0 or more")
     if args.patch_size is not None and args.patch_size < 1:
@@ -198,6 +204,7 @@ def main(argv=None):
             # A run from before --lora-blocks existed has LoRA in every block; it continues that way.
             lora_blocks = None
             del config["lora_blocks"]
+        saved.setdefault("norm", "sat")  # runs from before --norm existed
         saved.setdefault("train_rgb", False)  # runs from before --train-rgb existed had it frozen
         saved.setdefault("band_dropout", 0.0)  # and no band dropout
         saved.setdefault("patch_size", None)  # and the backbone's own patch size
@@ -242,13 +249,13 @@ def main(argv=None):
             tracker.log_params(config)
             tracker.log_file(out / "config.json")
 
-    train_set = MMEarthS2(args.data, split="train")
+    train_set = MMEarthS2(args.data, split="train", norm=args.norm)
     batches = StepBatches(len(train_set), args.batch_size, start, args.steps, args.seed)
     loader = DataLoader(train_set, batch_sampler=batches, num_workers=args.workers)
 
     eval_batches, eval_masks = [], []
     if args.eval_every:
-        holdout = MMEarthS2(args.data, split="holdout")
+        holdout = MMEarthS2(args.data, split="holdout", norm=args.norm)
         n_eval = min(len(holdout), args.eval_batches * args.batch_size)
         tiles = [holdout[i] for i in range(n_eval)]
         eval_batches = [torch.stack(tiles[i : i + args.batch_size]) for i in range(0, n_eval, args.batch_size)]
@@ -259,7 +266,9 @@ def main(argv=None):
 
     monitor = None
     if args.monitor_every:
-        monitor = Monitor(args.data, args.device, args.knn_dir, args.knn_task, args.knn_k, args.workers)
+        monitor = Monitor(
+            args.data, args.device, args.knn_dir, args.knn_task, args.knn_k, args.workers, norm=args.norm
+        )
 
     stop = args.steps if args.stop_at is None else min(args.stop_at, args.steps)
     step, began = start, time.time()

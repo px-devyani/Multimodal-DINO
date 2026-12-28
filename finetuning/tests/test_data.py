@@ -7,7 +7,7 @@ import pytest
 import torch
 from torch.utils.data import DataLoader
 
-from benchmarking.data import SAT_MEAN, SAT_STD
+from benchmarking.data import IMAGENET_MEAN, IMAGENET_STD, SAT_MEAN, SAT_STD
 from finetuning.data import (
     EXTRA_BANDS,
     RGB_BANDS,
@@ -106,6 +106,18 @@ def test_sample_is_rgb_then_extra_bands(fake_dir):
         b = S2_BANDS.index(band)
         expected = (raw_value(2, b) - 10.0 * b) / 2.0
         assert torch.allclose(x[c], torch.full((SIZE, SIZE), expected), atol=1e-4)
+
+
+def test_imagenet_norm_changes_only_the_rgb_bands(fake_dir):
+    x = MMEarthS2(fake_dir, split="train", norm="imagenet")[2]  # row 2
+    for c, band in enumerate(RGB_BANDS):
+        unit = raw_value(2, S2_BANDS.index(band)) / 10_000 * 3.5
+        expected = (unit - IMAGENET_MEAN[c]) / IMAGENET_STD[c]
+        assert torch.allclose(x[c], torch.full((SIZE, SIZE), expected), atol=1e-5)
+
+    default = MMEarthS2(fake_dir, split="train")[2]
+    assert torch.equal(x[3:], default[3:]) and not torch.equal(x[:3], default[:3])
+    assert torch.equal(MMEarthS2(fake_dir, split="train", norm="sat")[2], default)
 
 
 def test_l1c_samples_use_l1c_stats(fake_dir):

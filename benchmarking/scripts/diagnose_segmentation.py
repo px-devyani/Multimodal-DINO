@@ -23,6 +23,7 @@ Example (--features dino, or Panopticon on all, rgb or nonrgb bands):
 --features adapter extracts a finetuned model's tokens (folder written by finetuning/scripts/train.py), for
 benchmarking/scripts/compare_segmentation.py. --adapter-bands rgb sets its extra bands to 0:
     python benchmarking/scripts/diagnose_segmentation.py --features adapter --adapter weights/finetuned/<run>
+The web weights need --features dino --norm imagenet; a finetuned model gets the normalisation of its training.
 """
 
 import argparse
@@ -39,6 +40,7 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from torch.utils.data import DataLoader  # noqa: E402
 
+from benchmarking.data import RGB_NORMS  # noqa: E402
 from benchmarking.complementarity import class_owner, error_overlap, fit_ridge, total_r2  # noqa: E402
 from benchmarking.dataset_specs import DATASETS, IGNORE, DatasetSpec  # noqa: E402
 from benchmarking.panopticon import load_panopticon  # noqa: E402
@@ -83,6 +85,8 @@ def parse_args(argv=None):
     p.add_argument("--gb2-dir", type=Path, default=Path.home() / "dataset" / "geobench2",
                    help="folder with the GEO-Bench-2 downloads (cloudsen12, burn_scars, fotw, pastis)")
     p.add_argument("--weights", default=None, help="DINOv3 weights, with --features dino")
+    p.add_argument("--norm", default="sat", choices=tuple(RGB_NORMS),
+                   help="with --features dino: RGB normalisation; imagenet for the web (LVD-1689M) weights")
     p.add_argument("--adapter", type=Path, default=None, help="finetuned run folder, with --features adapter")
     p.add_argument("--which", default="teacher", choices=("teacher", "student"), help="with --features adapter")
     p.add_argument("--adapter-bands", default="all", choices=("all", "rgb"),
@@ -105,6 +109,8 @@ def parse_args(argv=None):
         p.error("--adapter goes with --features adapter, and only with it")
     if args.adapter_bands != "all" and not args.adapter:
         p.error("--adapter-bands only applies to --features adapter")
+    if args.norm != "sat" and args.features != "dino":
+        p.error("--norm only applies to --features dino")
     return args
 
 
@@ -118,8 +124,13 @@ def extract_tokens(dataset, tokens_of, args) -> tuple[np.ndarray, np.ndarray, np
     return np.concatenate(tokens), np.concatenate(masks), np.array(places)
 
 
-def dino_tag(features: str, spec: DatasetSpec) -> str:
-    return f"{features}-fixedrgb-size{spec.dino_size}"
+def dino_tag(features: str, spec: DatasetSpec, norm: str = "sat") -> str:
+    return f"{features}-fixedrgb" + (f"-{norm}norm" if norm != "sat" else "") + f"-size{spec.dino_size}"
+
+
+def rgb_options(norm: str) -> dict:
+    """SegmentationTiles' arguments for a normalisation in RGB_NORMS."""
+    return dict(zip(("rgb_mean", "rgb_std"), RGB_NORMS[norm]))
 
 
 def extract_all_splits(task, folder: Path, args):
@@ -127,8 +138,8 @@ def extract_all_splits(task, folder: Path, args):
     spec = DATASETS[args.task]
 
     if args.features == "dino":
-        tag = dino_tag(f"{args.model}-{Path(args.weights).stem}", spec)
-        options = {"size": spec.dino_size, "bands": "fixedrgb"}
+        tag = dino_tag(f"{args.model}-{Path(args.weights).stem}", spec, args.norm)
+        options = {"size": spec.dino_size, "bands": "fixedrgb", **rgb_options(args.norm)}
         model = load_backbone(args.model, weights=args.weights, device=args.device)
     elif args.features == "adapter":
         model, config, step = load_adapted(args.adapter, args.which, args.device)
@@ -136,6 +147,7 @@ def extract_all_splits(task, folder: Path, args):
         tag = f"{args.adapter.name}-{args.which}-step{step}" + ("-rgbonly" if rgb_only else "") + f"-size{spec.dino_size}"
         mean, std = extra_band_stats(config["data"])
         options = {"mean": mean, "std": std, "size": spec.dino_size, "bands": "finetuned-rgb" if rgb_only else "finetuned"}
+        options |= rgb_options(config.get("norm", "sat"))  # absent in runs from before train.py had --norm
     else:
         tag = PANOPTICON_TAGS[args.features]
         mean, std = load_or_compute_band_stats(

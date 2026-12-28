@@ -11,7 +11,7 @@ import torch.nn.functional as F
 from geobench.dataset import Band, Sample, SegmentationClasses, sentinel2_13_bands
 
 from benchmarking import segmentation as seg
-from benchmarking.data import SAT_MEAN, SAT_STD
+from benchmarking.data import IMAGENET_MEAN, IMAGENET_STD, SAT_MEAN, SAT_STD
 from benchmarking.data_s2 import S2_LAYOUTS, GeoBenchS2
 from benchmarking.dataset_specs import DATASETS
 from benchmarking.panopticon import S2_WAVELENGTHS_NM
@@ -78,15 +78,17 @@ def random_tile():
 
 
 EXTRA_STATS = (1500.0 + 100 * np.arange(9), 800.0 + 10 * np.arange(9))
+IMAGENET = {"rgb_mean": IMAGENET_MEAN, "rgb_std": IMAGENET_STD}
 
 
-def test_the_finetuned_model_gets_the_classification_input_of_the_same_bands(monkeypatch):
+@pytest.mark.parametrize("norm", [{}, IMAGENET])
+def test_the_finetuned_model_gets_the_classification_input_of_the_same_bands(monkeypatch, norm):
     """Channel order, scale, z-scoring, missing pixels and resizing as in GeoBenchS2, bit for bit."""
     storage = {band: DATASETS[TASK].storage_index(band) for band in DATASETS[TASK].names}
     monkeypatch.setitem(S2_LAYOUTS, TASK, (DATASETS[TASK].to_reflectance, storage))
     tile = random_tile()
-    want, _ = GeoBenchS2([SimpleNamespace(bands=tile.bands, label=0)], TASK, *EXTRA_STATS, size=48)[0]
-    x, y, _ = seg.SegmentationTiles(FakeGeobenchDataset([tile]), TASK, *EXTRA_STATS, size=48, bands="finetuned")[0]
+    want, _ = GeoBenchS2([SimpleNamespace(bands=tile.bands, label=0)], TASK, *EXTRA_STATS, size=48, **norm)[0]
+    x, y, _ = seg.SegmentationTiles(FakeGeobenchDataset([tile]), TASK, *EXTRA_STATS, size=48, bands="finetuned", **norm)[0]
 
     assert x.shape == (12, 48, 48) and y.shape == (32, 32)
     assert torch.equal(x, want)
@@ -100,6 +102,18 @@ def test_the_finetuned_input_starts_with_the_baselines_and_rgb_only_has_nothing_
 
     assert torch.equal(every[:3], baseline) and torch.equal(rgb_only[:3], baseline)
     assert every[3:].abs().sum() > 0 and rgb_only.shape == (12, 32, 32) and not rgb_only[3:].any()
+
+
+def test_the_imagenet_norm_changes_only_the_rgb_channels():
+    tiles = FakeGeobenchDataset([random_tile()])
+    sat = seg.SegmentationTiles(tiles, TASK, *EXTRA_STATS, size=32, bands="finetuned")[0][0]
+    web = seg.SegmentationTiles(tiles, TASK, *EXTRA_STATS, size=32, bands="finetuned", **IMAGENET)[0][0]
+    baseline = seg.SegmentationTiles(tiles, TASK, size=32, bands="fixedrgb", **IMAGENET)[0][0]
+
+    assert torch.equal(web[3:], sat[3:]) and torch.equal(web[:3], baseline)
+    unit = sat[:3] * torch.tensor(SAT_STD)[:, None, None] + torch.tensor(SAT_MEAN)[:, None, None]
+    want = (unit - torch.tensor(IMAGENET_MEAN)[:, None, None]) / torch.tensor(IMAGENET_STD)[:, None, None]
+    torch.testing.assert_close(web[:3], want, atol=1e-5, rtol=0)
 
 
 def test_a_band_the_dataset_lacks_is_zero_for_the_finetuned_model(monkeypatch):
@@ -265,6 +279,32 @@ def test_script_caches_a_finetuned_runs_tokens_with_all_bands_and_with_rgb_only(
                   ["--features", "all", "--adapter-bands", "rgb"]):
         with pytest.raises(SystemExit):
             script.parse_args(wrong)
+
+
+def test_script_normalises_rgb_as_the_model_was_trained(tmp_path, monkeypatch):
+    from finetuning.data import extra_band_stats
+
+    script = load_script("diagnose_segmentation")
+    run, _, teacher = make_run(tmp_path)
+    config = json.loads((run / "config.json").read_text())
+    (run / "config.json").write_text(json.dumps({**config, "norm": "imagenet"}))
+    tiles = FakeGeobenchDataset([make_tile([checker() % 200 + k for k in range(13)], np.ones((256, 256)))])
+    monkeypatch.setattr(script, "find_task", lambda *a: type("T", (), {"get_dataset": lambda self, split: tiles})())
+    monkeypatch.setattr(script, "load_backbone", lambda *a, **k: PatchMeans(16))
+    common = ["--device", "cpu", "--workers", "0", "--out", str(tmp_path)]
+    script.main(["--features", "adapter", "--adapter", str(run), *common])  # the norm comes from the run
+    script.main(["--features", "dino", "--weights", "w-8aa4cbdd.pth", "--norm", "imagenet", *common])
+
+    folder = tmp_path / "segmentation" / TASK
+    x = seg.SegmentationTiles(tiles, TASK, *extra_band_stats(tmp_path), size=256, bands="finetuned", **IMAGENET)[0][0][None]
+    saved = np.load(folder / "run_a-teacher-step7-size256" / "test.npy")
+    np.testing.assert_allclose(saved, seg.dino_tokens(teacher, x).numpy().astype(np.float16), atol=2e-3)
+    saved = np.load(folder / "dinov3_vitl16-w-8aa4cbdd-fixedrgb-imagenetnorm-size256" / "test.npy")
+    np.testing.assert_allclose(saved, seg.dino_tokens(PatchMeans(16), x).numpy(), atol=2e-3)
+
+    for other in (["--features", "adapter", "--adapter", str(run)], ["--features", "all"], ["--diagnose"]):
+        with pytest.raises(SystemExit):
+            script.parse_args([*other, "--norm", "imagenet"])
 
 
 # ---- the diagnosis: head, regions, bootstrap ----

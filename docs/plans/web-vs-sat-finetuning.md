@@ -2,7 +2,7 @@
 - **Date:** 2026-12-28
 - **Research:** [sat-vs-web-backbone.md](../results/sat-vs-web-backbone.md) (the two models without finetuning),
   [ema999-lora-blocks-ablation.md](../results/ema999-lora-blocks-ablation.md) (the satellite run to compare with)
-- **Status:** Approved (2026-12-28)
+- **Status:** In progress (approved 2026-12-28; Phases 1 and 2 done)
 
 ## Goal
 - A finetuning run that starts from the web weights (LVD-1689M ViT-L/16), with EMA 0.999 and LoRA on the first 3 blocks. Apart from
@@ -69,21 +69,21 @@ All code is changed, committed and pushed on the Mac. The server only pulls it a
 
 ## Phases
 ### Phase 1: Normalisation in training
-- [ ] Tests first:
+- [x] Tests first:
   - `MMEarthS2(norm="imagenet")` gives RGB with ImageNet values, and the same extra bands as `sat`; the default is unchanged.
   - The monitor's kNN tiles use the given norm.
   - `train.py` writes `norm` to `config.json`; web weights with `--norm sat` stop with an error; resuming with another norm is refused;
     a run from before `--norm` resumes as `sat`.
-- [ ] Changes: `benchmarking/data.py`, `finetuning/data.py`, `finetuning/monitor.py`, `train.py`.
-- [ ] Verify: full test suite. On the Mac, 2 steps with the real web weights.
+- [x] Changes: `benchmarking/data.py`, `finetuning/data.py`, `finetuning/monitor.py`, `train.py`.
+- [x] Verify: full test suite. On the Mac, 2 steps with the real web weights.
 
 ### Phase 2: Normalisation in the evaluation
-- [ ] Tests first:
+- [x] Tests first:
   - `extract_features.py --adapter` uses the config's norm, and `sat` for a config without one.
   - The same for `diagnose_segmentation.py`, plus the folder name of the plain web model.
   - A finetuned model's segmentation input still equals its classification input, with either norm.
-- [ ] Changes: `extract_features.py`, `segmentation.py`, `diagnose_segmentation.py`, `web-vs-sat-eval.sh`, `README.md`.
-- [ ] Verify: full test suite. With real web weights, an untrained adapter gives the features of the plain web model.
+- [x] Changes: `extract_features.py`, `segmentation.py`, `diagnose_segmentation.py`, `web-vs-sat-eval.sh`, `README.md`.
+- [x] Verify: full test suite. With real web weights, an untrained adapter gives the features of the plain web model.
 
 ### Phase 3: Training on the server
 - [ ] Push (after your OK), pull on the server, copy the web weights there (1.2 GB) and compare the checksum.
@@ -116,5 +116,17 @@ The satellite run took about 33 minutes on the RTX PRO 6000. The A100 was about 
 - Server features of the 0, 6 and 24-block runs and the broken files deleted (user, 2026-12-28).
 
 ## Progress log
+- **Phase 2 (2026-12-28): done, on the Mac.** 412 passed, 7 skipped (before: 408 passed, 7 skipped; 4 new test cases).
+  - With the real web weights, an untrained run gives exactly the features of the plain web model on 8 m-eurosat tiles
+    (difference 0; the wrong normalisation would change them by up to 1.8).
+  - `web-vs-sat-eval.sh` was only tried as a dry run (18 + 18 feature jobs, 54 probes, 6 comparisons). It scores nothing if a feature
+    file is missing or cut off; that check was tried on damaged files.
+  - No deviation from the plan.
+- **Phase 1 (2026-12-28): done, on the Mac.** 408 passed, 7 skipped (before: 403 passed, 7 skipped; 5 new tests).
+  - 2 steps with the real web weights ran on the Mac. The model starts equal to the plain web model (distance 0), and web weights
+    without `--norm imagenet` are refused.
+  - Deviation: the two lines of `extract_features.py` that move `RGB_NORMS` to `benchmarking/data.py` were changed now, not in Phase 2, so
+    that the values are not in two places.
+  - One existing test in `test_monitor.py` has a stand-in for `MMEarthS2` that now also takes `norm`. Its checks are the same.
 - **Preparation (2026-12-28): done.** The two decisions above are carried out. `/workspace` went from 413 to 296 GiB. Tests on the
   Mac: 403 passed, 7 skipped. Next: Phase 1.

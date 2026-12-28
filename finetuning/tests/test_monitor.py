@@ -3,6 +3,7 @@ import pytest
 import torch
 from geobench.dataset import Band, Sample, sentinel2_13_bands
 
+from benchmarking.data import IMAGENET_MEAN, IMAGENET_STD
 from benchmarking.data_s2 import GeoBenchS2
 from benchmarking.tests.test_data import FakeGeobenchDataset
 import finetuning.monitor as monitor_module
@@ -97,6 +98,31 @@ def test_tiles_resized_later_equal_the_benchmarks_own_input():
     assert torch.allclose(resize(x, 224), expected, atol=1e-5)
 
 
+def test_monitor_normalises_the_holdout_and_knn_tiles_as_in_training(monkeypatch):
+    raw, holdout_norms = FakeGeobenchDataset([so2sat_sample(0), so2sat_sample(1)]), []
+
+    class FakeTask:
+        def get_dataset(self, split):
+            return raw
+
+    def fake_holdout(root, split, norm):
+        holdout_norms.append(norm)
+        return torch.rand(6, 12, 32, 32)
+
+    monkeypatch.setattr(monitor_module, "MMEarthS2", fake_holdout)
+    monkeypatch.setattr(monitor_module, "extra_band_stats", lambda root: STATS)
+    monkeypatch.setattr(monitor_module, "find_knn_task", lambda name, folder: FakeTask())
+    web = Monitor("root", "cpu", knn_dir="x", k=1, norm="imagenet")
+    default = Monitor("root", "cpu", knn_dir="x", k=1)
+
+    assert holdout_norms == ["imagenet", "sat"]
+    expected = GeoBenchS2(raw, "m-so2sat", *STATS, size=32, rgb_mean=IMAGENET_MEAN, rgb_std=IMAGENET_STD)
+    for x, _ in web.knn:  # train and valid
+        assert torch.equal(x, torch.stack([expected[0][0], expected[1][0]]))
+    assert torch.equal(default.knn[0][0], load_tiles(raw, "m-so2sat", *STATS, workers=0)[0])
+    assert not torch.equal(default.knn[0][0], web.knn[0][0])
+
+
 def test_monitor_takes_neighbours_from_train_and_scores_valid(monkeypatch):
     splits = {"train": (0, 1, 2), "valid": (2, 0, 1, 1)}
 
@@ -104,7 +130,7 @@ def test_monitor_takes_neighbours_from_train_and_scores_valid(monkeypatch):
         def get_dataset(self, split):
             return FakeGeobenchDataset([so2sat_sample(label) for label in splits[split]])  # no "test"
 
-    monkeypatch.setattr(monitor_module, "MMEarthS2", lambda root, split: torch.rand(6, 12, 32, 32))
+    monkeypatch.setattr(monitor_module, "MMEarthS2", lambda root, split, norm: torch.rand(6, 12, 32, 32))
     monkeypatch.setattr(monitor_module, "extra_band_stats", lambda root: STATS)
     monkeypatch.setattr(monitor_module, "find_knn_task", lambda name, folder: FakeTask())
     monitor = Monitor("root", "cpu", knn_dir="x", k=1)

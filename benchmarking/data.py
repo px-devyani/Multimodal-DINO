@@ -16,6 +16,8 @@ SAT_STD = (0.213, 0.156, 0.143)
 # Normalization for the web (LVD-1689M) weights (DINOv3 README).
 IMAGENET_MEAN = (0.485, 0.456, 0.406)
 IMAGENET_STD = (0.229, 0.224, 0.225)
+# --norm of the scripts: the RGB mean and std the backbone was trained with.
+RGB_NORMS = {"sat": (SAT_MEAN, SAT_STD), "imagenet": (IMAGENET_MEAN, IMAGENET_STD)}
 
 
 def sample_to_rgb(sample, band_names: Sequence[str] = RGB_BANDS) -> np.ndarray:
