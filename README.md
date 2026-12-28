@@ -66,6 +66,10 @@ Omit `--weights` for a random-init pipeline check. This writes `features/<task>/
 extra bands to 0. `--fixed-rgb` is the baseline to compare with: plain DINOv3 on the same RGB.
 `--panopticon` runs the Panopticon foundation model on all bands of the task instead, also on m-forestnet (Landsat 8) and m-pv4ger (RGB) (the first run
 downloads its code and weights from GitHub); features go to `features/<task>/panopticon_vitb14-allbands/`.
+`--resnet50` runs a ResNet-50 pretrained on 13-band Sentinel-2 (SSL4EO-S12, DINO) and writes one folder per stage,
+`features/<task>/resnet50_ssl4eo_dino-allbands-{stage1,stage2,stage3,stage4,stage234}/`. Its weights
+(`resnet50_sentinel2_all_dino-d6c330e9.pth`, 94 MB) come from https://huggingface.co/torchgeo/resnet50_sentinel2_all_dino and go in `weights/`.
+Results: [docs/results/resnet50-stage-features.md](docs/results/resnet50-stage-features.md).
 
 ## 4. Evaluate (kNN + linear probe)
 ```bash

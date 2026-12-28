@@ -36,22 +36,20 @@ def extract_split(
 ) -> dict[str, np.ndarray]:
     """Return {"cls", "patch_mean"} float32 (N, D) arrays and int64 "labels" (N,).
 
+    With another extract_fn: the features it names instead of cls and patch_mean.
+
     window: if given, the features are the mean over the image's windows (extract_windows).
-    extract_fn: what turns a batch into {"cls", "patch_mean"}; another model than DINOv3 brings its own.
+    extract_fn: what turns a batch into {name: (B, D) features}; another model than DINOv3 brings its own.
     """
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, num_workers=num_workers)
-    cls, patch_mean, labels = [], [], []
+    batches, labels = [], []
     for images, y in loader:
         images = images.to(device)
         feats = extract_windows(model, images, window) if window else extract_fn(model, images)
-        cls.append(feats["cls"].float().cpu().numpy())
-        patch_mean.append(feats["patch_mean"].float().cpu().numpy())
+        batches.append({name: f.float().cpu().numpy() for name, f in feats.items()})
         labels.append(np.asarray(y, dtype=np.int64))
-    return {
-        "cls": np.concatenate(cls),
-        "patch_mean": np.concatenate(patch_mean),
-        "labels": np.concatenate(labels),
-    }
+    joined = {name: np.concatenate([batch[name] for batch in batches]) for name in batches[0]}
+    return {**joined, "labels": np.concatenate(labels)}
 
 
 def load_features(path: Path) -> dict[str, np.ndarray]:

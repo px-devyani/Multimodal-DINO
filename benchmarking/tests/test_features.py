@@ -481,3 +481,64 @@ def test_panopticon_folder_name_and_the_options_it_cannot_be_combined_with(tmp_p
             script.parse_args(["--task", "m-eurosat", "--panopticon", *extra])
     with pytest.raises(SystemExit):
         script.parse_args(["--task", "m-nz-cattle", "--panopticon"])  # not a task with a known band layout
+
+
+# ---- a convolutional model: ResNet-50, one feature folder per stage (--resnet50) ----
+
+
+def test_extract_split_returns_whatever_features_the_extract_function_names(tiny_backbone):
+    images = TinyImages()
+    feats = extract_split(
+        tiny_backbone, images, batch_size=2, extract_fn=lambda model, x: {"early": x.mean(dim=(2, 3)), "late": x.amax(dim=(2, 3))}
+    )
+    assert set(feats) == {"early", "late", "labels"}
+    np.testing.assert_allclose(feats["early"], images.x.mean(dim=(2, 3)).numpy(), atol=1e-6)
+    assert feats["late"].dtype == np.float32 and feats["labels"].tolist() == [0, 1, 2, 3, 4]
+
+
+def test_resnet50_writes_one_folder_per_feature_set_and_loads_the_model_once(tmp_path, monkeypatch):
+    from benchmarking.resnet import build_resnet50
+
+    script = load_extract_script()
+    sizes = {"train": 4, "valid": 2, "test": 3}
+    monkeypatch.setattr(script, "find_task", lambda *a: fake_eurosat_task(sizes))
+    loaded = []
+
+    def fake_load(weights, device):
+        loaded.append(weights)
+        return build_resnet50().eval()
+
+    monkeypatch.setattr(script, "load_resnet50", fake_load)
+    argv = ["--task", "m-eurosat", "--resnet50", "--device", "cpu", "--size", "32", "--batch-size", "2", "--out", str(tmp_path)]
+    script.main(argv)
+
+    def read(name, split):
+        return load_features(tmp_path / "m-eurosat" / f"resnet50_ssl4eo_dino-allbands-size32-{name}" / f"{split}.npz")
+
+    for split, n in sizes.items():
+        for name, width in {"stage1": 256, "stage2": 512, "stage3": 1024, "stage4": 2048, "stage234": 3584}.items():
+            feats = read(name, split)
+            assert set(feats) == {"patch_mean", "labels"} and feats["patch_mean"].shape == (n, width)
+            np.testing.assert_array_equal(feats["labels"], np.arange(n) % 2)
+        joined = np.concatenate([read(f"stage{k}", split)["patch_mean"] for k in (2, 3, 4)], axis=1)
+        np.testing.assert_array_equal(read("stage234", split)["patch_mean"], joined)
+    assert len(loaded) == 1
+
+    script.main(argv)  # everything is cached: the model is not loaded again
+    assert len(loaded) == 1
+    # One missing file: that split is extracted again.
+    (tmp_path / "m-eurosat" / "resnet50_ssl4eo_dino-allbands-size32-stage3" / "test.npz").unlink()
+    script.main(argv)
+    assert len(loaded) == 2 and read("stage3", "test")["patch_mean"].shape == (3, 1024)
+
+
+def test_resnet50_cannot_be_combined_with_another_model_and_needs_a_sentinel2_task(tmp_path):
+    import pytest
+
+    script = load_extract_script()
+    assert script.parse_args(["--task", "benv2", "--resnet50"]).resnet50  # a GEO-Bench-2 task is allowed
+    for extra in (["--adapter", str(tmp_path)], ["--fixed-rgb"], ["--panopticon"], ["--weights", "w.pth"], ["--window", "112"]):
+        with pytest.raises(SystemExit):
+            script.parse_args(["--task", "m-eurosat", "--resnet50", *extra])
+    with pytest.raises(SystemExit):
+        script.parse_args(["--task", "m-pv4ger", "--resnet50"])

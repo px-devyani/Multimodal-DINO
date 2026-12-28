@@ -413,6 +413,19 @@ def test_two_feature_sets_are_joined_and_each_is_standardised_by_itself():
     np.testing.assert_array_equal(raw["test"], np.concatenate([probe_input(a["test"]), probe_input(b["test"])], axis=1))
 
 
+def test_features_without_a_cls_token_are_used_as_they_are_and_can_be_joined():
+    """A ResNet has no CLS token: its folders hold only patch_mean."""
+    from benchmarking.probes import fused_probe_input
+
+    resnet = {split: {k: v for k, v in f.items() if k != "cls"} for split, f in feature_set(5).items()}
+    np.testing.assert_array_equal(probe_input(resnet["test"]), resnet["test"]["patch_mean"])
+
+    dino = feature_set(4)
+    x = fused_probe_input([dino, resnet], standardised=True)
+    assert x["train"].shape == (6, 2 * 4 + 5)
+    np.testing.assert_allclose(x["test"][:, 8:], fused_probe_input([resnet], standardised=True)["test"], atol=1e-6)
+
+
 def test_feature_sets_with_different_labels_are_rejected_with_the_split_named():
     from benchmarking.probes import fused_probe_input
 

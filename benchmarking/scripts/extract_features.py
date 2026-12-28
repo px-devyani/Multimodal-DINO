@@ -26,7 +26,13 @@ Features go to <out>/<task>/panopticon_vitb14-allbands/:
 --panopticon-bands rgb or nonrgb gives it only those bands, with the same statistics; the folder is then
 panopticon_vitb14-rgb/ or panopticon_vitb14-nonrgb/.
 
-A GEO-Bench-2 task (benv2, treesatai) is read from --gb2-dir and only works with --adapter, --fixed-rgb or --panopticon.
+--resnet50 runs a ResNet-50 pretrained with DINO on 13-band Sentinel-2 (SSL4EO-S12; benchmarking/resnet.py). One pass
+gives five folders, <out>/<task>/resnet50_ssl4eo_dino-allbands-<set>/, with <set> stage1, stage2, stage3, stage4 (the
+last layer) or stage234 (stages 2 to 4 side by side). The files hold patch_mean and labels: a ResNet has no CLS token.
+    python benchmarking/scripts/extract_features.py --task m-eurosat --resnet50
+
+A GEO-Bench-2 task (benv2, treesatai) is read from --gb2-dir and only works with --adapter, --fixed-rgb, --panopticon
+or --resnet50.
 """
 
 import argparse
@@ -38,22 +44,32 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))  # so `benchmarking` and `misc` import when run as a script
 
+import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
 from misc.backbone import default_device, load_backbone, use_full_precision_convolutions  # noqa: E402
 from benchmarking.data import RGB_NORMS, GeoBenchRGB, sample_to_rgb  # noqa: E402
 from benchmarking.data_gb2 import GB2_TASKS, find_gb2_task  # noqa: E402
-from benchmarking.data_s2 import GeoBenchS2, RGBOnly, ZeroExtraBands  # noqa: E402
-from benchmarking.features import cached_extract, load_or_compute_stats  # noqa: E402
+from benchmarking.data_s2 import S2_LAYOUTS, GeoBenchS2, RGBOnly, ZeroExtraBands  # noqa: E402
+from benchmarking.features import cached_extract, extract_split, load_or_compute_stats  # noqa: E402
 from benchmarking.panopticon import (  # noqa: E402
     BAND_SUBSETS, PANOPTICON_TASKS, PATCH_SIZE as PANOPTICON_PATCH_SIZE, GeoBenchS2Bands, load_or_compute_band_stats,
     load_panopticon, panopticon_extract, task_bands,
+)
+from benchmarking.resnet import (  # noqa: E402
+    WEIGHTS_FILE as RESNET_WEIGHTS_FILE, GeoBenchS2Raw13, load_resnet50,
+    resnet_extract,
 )
 from finetuning.data import EXTRA_BANDS, extra_band_stats  # noqa: E402
 from finetuning.model import build_model, load_trainable_state_dict  # noqa: E402
 
 SPLITS = ("train", "valid", "test")
 DEFAULT_SIZE = 224
+# The feature sets of --resnet50: folder name ending -> the stages it holds, side by side.
+RESNET_SETS = {
+    "stage1": ("stage1",), "stage2": ("stage2",), "stage3": ("stage3",), "stage4": ("stage4",),
+    "stage234": ("stage2", "stage3", "stage4"),
+}
 
 
 def parse_args(argv=None):
@@ -84,11 +100,18 @@ def parse_args(argv=None):
                    help="the Panopticon model on all bands of the task, instead of DINOv3")
     p.add_argument("--panopticon-bands", default="all", choices=BAND_SUBSETS,
                    help="with --panopticon: every band of the task, only RGB, or every band but RGB")
+    p.add_argument("--resnet50", action="store_true",
+                   help="the SSL4EO-S12 DINO ResNet-50 on all bands of the task, one folder per stage, instead of DINOv3")
     p.add_argument("--gb2-dir", type=Path, default=Path.home() / "dataset" / "geobench2",
                    help="folder with the GEO-Bench-2 downloads (for --task benv2 or treesatai)")
     args = p.parse_args(argv)
-    if args.task in GB2_TASKS and not (args.adapter or args.fixed_rgb or args.panopticon):
-        p.error("a GEO-Bench-2 task needs --adapter, --fixed-rgb or --panopticon")
+    if args.task in GB2_TASKS and not (args.adapter or args.fixed_rgb or args.panopticon or args.resnet50):
+        p.error("a GEO-Bench-2 task needs --adapter, --fixed-rgb, --panopticon or --resnet50")
+    if args.resnet50:
+        if args.adapter or args.fixed_rgb or args.panopticon or args.weights or args.window:
+            p.error("--resnet50 cannot be combined with --adapter, --fixed-rgb, --panopticon, --weights or --window")
+        if args.task not in S2_LAYOUTS:
+            p.error(f"--resnet50 needs one of these tasks: {sorted(S2_LAYOUTS)}")
     if args.panopticon:
         if args.adapter or args.fixed_rgb or args.weights or args.window:
             p.error("--panopticon cannot be combined with --adapter, --fixed-rgb, --weights or --window")
@@ -217,12 +240,37 @@ def extract_panopticon(args, task) -> None:
         print(f"[{args.task}] {split}: {feats['cls'].shape[0]} samples, dim {feats['cls'].shape[1]} -> {path}")
 
 
+def extract_resnet50(args, task) -> None:
+    """--resnet50: one pass per split, saved as one folder per entry of RESNET_SETS."""
+    weights = ROOT / "weights" / RESNET_WEIGHTS_FILE
+    get_model = functools.cache(lambda: load_resnet50(weights, args.device))
+    for split in SPLITS:
+        paths = {
+            name: args.out / args.task / f"resnet50_ssl4eo_dino-allbands{size_suffix(args)}-{name}" / f"{split}.npz"
+            for name in RESNET_SETS
+        }
+        if all(path.is_file() for path in paths.values()):
+            print(f"[{args.task}] {split}: cached")
+            continue
+        dataset = GeoBenchS2Raw13(task.get_dataset(split=split), args.task, size=args.size)
+        feats = extract_split(
+            get_model(), dataset, batch_size=args.batch_size, device=args.device, extract_fn=resnet_extract
+        )
+        for name, path in paths.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            x = np.concatenate([feats[stage] for stage in RESNET_SETS[name]], axis=1)
+            np.savez(path, patch_mean=x, labels=feats["labels"])
+            print(f"[{args.task}] {split}: {x.shape[0]} samples, dim {x.shape[1]} -> {path}")
+
+
 def main(argv=None):
     args = parse_args(argv)
     use_full_precision_convolutions()
     task = find_task(args.task, args.benchmark, args.benchmark_dir, args.gb2_dir)
     if args.panopticon:
         return extract_panopticon(args, task)
+    if args.resnet50:
+        return extract_resnet50(args, task)
     if args.adapter or args.fixed_rgb:
         return extract_all_bands(args, task)
     tag = f"{args.model}-{Path(args.weights).stem if args.weights else 'random'}" + size_suffix(args)

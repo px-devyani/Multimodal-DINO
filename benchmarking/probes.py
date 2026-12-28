@@ -25,7 +25,9 @@ KNN_KS = (5, 10, 20, 50)
 
 
 def probe_input(feats: dict[str, np.ndarray]) -> np.ndarray:
-    return np.concatenate([feats["cls"], feats["patch_mean"]], axis=1).astype(np.float32)
+    """CLS token and mean patch token side by side; a model without a CLS token (ResNet) has only the mean."""
+    parts = [feats[name] for name in ("cls", "patch_mean") if name in feats]
+    return np.concatenate(parts, axis=1).astype(np.float32)
 
 
 def standardise(train: np.ndarray, *others: np.ndarray) -> list[np.ndarray]:
