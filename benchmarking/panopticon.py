@@ -1,4 +1,4 @@
-"""Sentinel-2 input for the Panopticon foundation model (github.com/Panopticon-FM/panopticon).
+"""Sentinel-2, Landsat 8 and aerial input for the Panopticon foundation model (github.com/Panopticon-FM/panopticon).
 
 Panopticon takes any set of channels, each with its wavelength in nm ("chn_ids"), and expects every channel
 z-scored. So a task gets only the bands it really has: no zero-filled channels as in benchmarking.data_s2.
@@ -27,6 +27,22 @@ S2_WAVELENGTHS_NM = {
     "B8": 827.54, "B8A": 864.78, "B9": 945.03, "B11": 1613.86, "B12": 2203.62,
 }
 
+# Tasks of other sensors, all 8-bit: storage index and wavelength in nm of each channel, in the order Panopticon gets
+# them. Wavelengths as in Panopticon's evaluation code: landsat8.yaml, and for the unknown aerial camera of m-pv4ger
+# those of Sentinel-2.
+OTHER_LAYOUTS = {
+    "m-forestnet": {
+        "red": (0, 654.29), "green": (1, 560.99), "blue": (2, 482.63),
+        "nir": (3, 864.61), "swir1": (4, 1608.75), "swir2": (5, 2203.50),
+    },
+    "m-pv4ger": {
+        "red": (0, S2_WAVELENGTHS_NM["B4"]),
+        "green": (1, S2_WAVELENGTHS_NM["B3"]),
+        "blue": (2, S2_WAVELENGTHS_NM["B2"]),
+    },
+}
+PANOPTICON_TASKS = (*S2_LAYOUTS, *OTHER_LAYOUTS)
+
 # The commit of the Panopticon repository that torch.hub downloads, so the code that runs cannot change unseen.
 HUB_REPO = "Panopticon-FM/panopticon:24a229afb06a8a57a4c65b00ed615fad3b1fd82b"
 PATCH_SIZE = 14
@@ -34,18 +50,28 @@ BAND_SUBSETS = ("all", "rgb", "nonrgb")
 
 
 def task_bands(task: str, subset: str = "all") -> tuple[str, ...]:
-    """The Sentinel-2 bands the task stores, in BAND_ORDER: all of them, only RGB, or all but RGB."""
+    """The bands the task stores, RGB first: all of them, only RGB, or all but RGB."""
     if subset not in BAND_SUBSETS:
         raise ValueError(f"Unknown band subset {subset!r}; known: {BAND_SUBSETS}")
+    if task in OTHER_LAYOUTS:
+        names = tuple(OTHER_LAYOUTS[task])
+        bands = {"all": names, "rgb": names[:3], "nonrgb": names[3:]}[subset]
+        if not bands:
+            raise ValueError(f"{task} has no bands besides RGB")
+        return bands
     if task not in S2_LAYOUTS:
-        raise ValueError(f"No Sentinel-2 band layout for task {task!r}; known: {sorted(S2_LAYOUTS)}")
+        raise ValueError(f"No Sentinel-2 band layout for task {task!r} (nor another); known: {sorted(PANOPTICON_TASKS)}")
     wanted = {"all": BAND_ORDER, "rgb": RGB_BANDS, "nonrgb": EXTRA_BANDS}[subset]
     return tuple(band for band in wanted if band in S2_LAYOUTS[task][1])
 
 
 def raw_bands(sample, task: str, subset: str = "all") -> np.ndarray:
-    """The task's bands of one sample as reflectance x 10,000: float32 (C, H, W), in task_bands order."""
-    scale, index = S2_LAYOUTS[task]
+    """The task's bands of one sample: float32 (C, H, W), in task_bands order. Sentinel-2 as reflectance x 10,000,
+    the 8-bit images of OTHER_LAYOUTS as stored."""
+    if task in OTHER_LAYOUTS:
+        scale, index = 1.0, {band: position for band, (position, _) in OTHER_LAYOUTS[task].items()}
+    else:
+        scale, index = S2_LAYOUTS[task]
     bands = task_bands(task, subset)
     return np.stack([np.asarray(sample.bands[index[band]].data, dtype=np.float32) * scale for band in bands])
 
@@ -75,10 +101,10 @@ def load_or_compute_band_stats(path: Path, get_train_split: Callable, task: str)
 
 
 class GeoBenchS2Bands(Dataset):
-    """Wrap a geobench dataset (or a benchmarking.data_gb2 one) of one of the S2_LAYOUTS tasks.
+    """Wrap a geobench dataset (or a benchmarking.data_gb2 one) of one of PANOPTICON_TASKS.
 
-    Returns (tensor (C, size, size), label) with C = len(task_bands(task, bands)). Each band is reflectance
-    x 10,000, z-scored with mean and std. These always hold one value for every band of the task, in task_bands
+    Returns (tensor (C, size, size), label) with C = len(task_bands(task, bands)). Each band is as in
+    raw_bands, z-scored with mean and std. These always hold one value for every band of the task, in task_bands
     order, also when bands selects a subset. chn_ids holds the wavelengths of the returned channels.
     The label is an int, or for MULTILABEL_TASKS an int64 tensor of 0/1 per class.
     """
@@ -97,7 +123,10 @@ class GeoBenchS2Bands(Dataset):
         keep = [every_band.index(band) for band in self.bands]
         self.mean, self.std = self.mean[keep], self.std[keep]
         self.size = size
-        self.chn_ids = torch.tensor([S2_WAVELENGTHS_NM[band] for band in self.bands], dtype=torch.float32)
+        nm = S2_WAVELENGTHS_NM
+        if task in OTHER_LAYOUTS:
+            nm = {band: wavelength for band, (_, wavelength) in OTHER_LAYOUTS[task].items()}
+        self.chn_ids = torch.tensor([nm[band] for band in self.bands], dtype=torch.float32)
 
     def __len__(self) -> int:
         return len(self.ds)
@@ -115,7 +144,8 @@ class GeoBenchS2Bands(Dataset):
 
         raw = raw_bands(sample, self.task, self.subset)
         x = (raw - self.mean[:, None, None]) / self.std[:, None, None]
-        x[raw == NO_DATA] = 0.0  # the band's mean, as benchmarking.data_s2 does for its extra bands
+        if self.task in S2_LAYOUTS:  # in an 8-bit image 0 is just a dark pixel
+            x[raw == NO_DATA] = 0.0  # the band's mean, as benchmarking.data_s2 does for its extra bands
 
         x = torch.from_numpy(x).unsqueeze(0)
         x = F.interpolate(x, size=(self.size, self.size), mode="bilinear", antialias=True, align_corners=False)

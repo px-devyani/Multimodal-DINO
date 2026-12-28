@@ -397,3 +397,18 @@ def test_script_diagnoses_cached_tokens(tmp_path, monkeypatch):
     overlap = saved["error_overlap"]["valid"]
     assert sum(overlap[k]["share"] for k in ("both", "only_a", "only_b", "neither")) == pytest.approx(100)
     assert (results / f"{TASK}.md").is_file() and (results / f"{TASK}-maps.png").is_file()
+
+
+def test_every_class_gets_its_own_map_colour_also_with_19_classes():
+    script = load_script("diagnose_segmentation")
+
+    for n in (2, 9, 19):
+        colours = script.class_colours(n)
+        assert len({colours(k) for k in range(n)}) == n
+    assert script.class_colours(9)(0) == plt_tab10(0)  # up to ten classes the published colours stay
+
+
+def plt_tab10(k):
+    import matplotlib.pyplot as plt
+
+    return plt.get_cmap("tab10")(k)

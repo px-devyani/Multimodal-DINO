@@ -4,7 +4,7 @@
 - **Research:** [geobench-s2-bands.md](../research/geobench-s2-bands.md),
   [geobench2-s2-classification.md](../research/geobench2-s2-classification.md)
 - **Builds on:** [dino-panopticon-feature-diagnosis.md](../results/dino-panopticon-feature-diagnosis.md)
-- **Status:** In progress (approved 2026-12-23; Phase 1 done)
+- **Status:** In progress (approved 2026-12-23; Phases 1 and 2 done; 3, 5, 6, 7 partly; Phase 1b open)
 
 ## Goal
 For every remaining classification and segmentation dataset that both models can read, measure:
@@ -135,10 +135,13 @@ Each phase ends with a report and a stop. Every phase runs the full test suite.
   finished classification tasks too, which are on the server.
 
 ### Phase 2: GEO-Bench classification: m-forestnet, m-pv4ger
-- [ ] Files: check and record. Downloads: 3.0 GB to the server.
-- [ ] Tests first: band order and wavelengths of Landsat 8; RGB-only task asks for no non-RGB set.
-- [ ] Changes: `extract_features.py --panopticon` for these two.
-- [ ] Verify: DINOv3 features reproduce the earlier scores; `diagnose_features.py` on both.
+- [x] Files: check and record. No download: both were already on the Mac.
+- [x] Tests first: band order and wavelengths of Landsat 8; RGB-only task asks for no non-RGB set.
+- [x] Changes: `extract_features.py --panopticon` for these two.
+- [x] Verify: DINOv3 features are reproduced; both compared. m-forestnet not with `diagnose_features.py`, see the log.
+- [x] The line of `test_features.py` (2026-12-28: it now uses m-nz-cattle; 403 passed, 7 skipped).
+- [ ] Open: holdout and intervals by place in `diagnose_features.py`.
+- [ ] Open: band-average baseline on m-forestnet, after Phase 1b.
 
 ### Phase 3: Classification with other sensors: TreeSatAI, radar on benv2
 - [ ] Files: check and record. Download: 1.8 GB; benv2 is on the server, radar included.
@@ -213,3 +216,22 @@ minutes per dataset. Sets can run unattended. Downloads for Phases 2 to 7: 89 GB
   - Two existing tests call `place_of` through the description now; their assertions are the same.
 - **Between Phases 1 and 2 (2026-12-23):** what DINOv3 misses on m-SA-crop-type, at the user's request:
   [sa-crop-what-dino-misses.md](../research/sa-crop-what-dino-misses.md).
+- **Phase 2 (2026-12-26): done, on the Mac.** `gpu-box` could not be reached. Phase 1b was skipped for now: the user asked for
+  Phase 2.
+  - Results: [dino-panopticon-all-datasets.md](../results/dino-panopticon-all-datasets.md). Joining gives nothing clear on
+    m-forestnet; on m-pv4ger Panopticon alone is as good as joined.
+  - Tests: 401 passed, 7 skipped, **1 failed** (before: 397 passed, 7 skipped; 5 new). The failing line in `test_features.py`
+    says `--panopticon` must refuse m-forestnet, the opposite of this phase. The file is not in this plan: waits for an OK.
+  - Deviation: `diagnose_features.py` treats tiles as independent, which is wrong for m-forestnet (4 dates per place).
+    An analysis script that keeps places together was used for both tasks. Changing the script is not in this plan yet.
+  - `test_panopticon.py`: the test for an unknown task now uses m-nz-cattle instead of m-forestnet, same assertion.
+- **Parts of Phases 3, 5, 6 and 7 (2026-12-26): done on the server,** at the user's request, together instead of one by one:
+  TreeSatAI, CloudSEN12, Burn Scars, Fields of the World, PASTIS-R. The files and their loaders were already there.
+  - Results: [dino-panopticon-all-datasets.md](../results/dino-panopticon-all-datasets.md). Joining beats DINOv3 on all five, and
+    Panopticon on three. DINOv3's edge advantage holds for fields, not for burn scars.
+  - Macro-F1 instead of accuracy, as the user asked, and the edge and region tests of m-SA-crop-type.
+  - Tests: 402 passed, 7 skipped, 1 failed: the same line of `test_features.py` as in Phase 2.
+  - Code: `diagnose_segmentation.py` draws up to 20 class colours; one new test.
+  - Deviations: no radar and no band averages. TreeSatAI used Sentinel-2 for both models, not the aerial image for DINOv3.
+    It has 4,000 / 1,000 / 2,000 tiles and 15 classes in the file, not the numbers in the table above.
+  - Still open in these phases: radar on benv2, CloudSEN12 and PASTIS-R; FLAIR 2 and SpaceNet 7.

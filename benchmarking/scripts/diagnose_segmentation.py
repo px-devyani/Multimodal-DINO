@@ -283,6 +283,14 @@ def spectral_content(folder: Path, task, labels: dict, args) -> dict:
     return out
 
 
+def class_colours(n: int):
+    """A colour map with n different colours, for up to 20 classes."""
+    from matplotlib import colormaps
+    from matplotlib.colors import ListedColormap
+
+    return ListedColormap(colormaps["tab10" if n <= 10 else "tab20"].colors[:n])
+
+
 def draw_maps(path: Path, folder: Path, task, labels: dict, predictions: dict, args, n: int = 6):
     """n valid tiles, picked by rule: the first tile of each place that is at least half labelled, places in
     order of their name, evenly spaced. Colours of the token columns: first three principal components."""
@@ -299,7 +307,7 @@ def draw_maps(path: Path, folder: Path, task, labels: dict, predictions: dict, a
 
     spec = DATASETS[args.task]
     dataset, names = task.get_dataset(split="valid"), spec.class_names
-    class_colours = ListedColormap(plt.get_cmap("tab10").colors[: len(names)])
+    colours = class_colours(len(names))
     # both, only DINOv3, only Panopticon, neither
     who_colours = ListedColormap(["#d9d9d9", "#2a78d6", "#eb6834", "#4a4a4a"])
     pca = {}
@@ -322,7 +330,7 @@ def draw_maps(path: Path, folder: Path, task, labels: dict, predictions: dict, a
         who = np.select([a & b, a, b], [0, 1, 2], 3)
         axes[row, 0].imshow(np.clip(rgb / max(np.percentile(rgb, 99), 1), 0, 1))
         for column, picture in enumerate([masks[i], *shown], start=1):
-            axes[row, column].imshow(np.ma.array(picture, mask=unlabelled), cmap=class_colours, vmin=-0.5,
+            axes[row, column].imshow(np.ma.array(picture, mask=unlabelled), cmap=colours, vmin=-0.5,
                                      vmax=len(names) - 0.5, interpolation="nearest")
         axes[row, 5].imshow(np.ma.array(who, mask=unlabelled), cmap=who_colours, vmin=-0.5, vmax=3.5,
                             interpolation="nearest")
@@ -333,7 +341,7 @@ def draw_maps(path: Path, folder: Path, task, labels: dict, predictions: dict, a
     for ax in axes.flat:
         ax.set_xticks([])
         ax.set_yticks([])
-    classes = [Patch(color=class_colours(k), label=name) for k, name in enumerate(names)]
+    classes = [Patch(color=colours(k), label=name) for k, name in enumerate(names)]
     who = [Patch(color=who_colours(k), label=name)
            for k, name in enumerate(("both right", "only DINOv3 right", "only Panopticon right", "neither right"))]
     fig.legend(handles=classes, loc="lower left", ncols=5, fontsize=8, frameon=False)

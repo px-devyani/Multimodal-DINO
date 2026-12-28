@@ -104,8 +104,8 @@ def test_multi_label_tasks_return_a_0_1_vector():
 
 
 def test_wrong_tasks_labels_and_statistics_are_rejected():
-    with pytest.raises(ValueError, match="No Sentinel-2 band layout for task 'm-forestnet'"):
-        GeoBenchS2Bands(FakeGeobenchDataset([]), "m-forestnet", np.zeros(12), np.ones(12))
+    with pytest.raises(ValueError, match="No Sentinel-2 band layout for task 'm-nz-cattle'"):
+        GeoBenchS2Bands(FakeGeobenchDataset([]), "m-nz-cattle", np.zeros(12), np.ones(12))
     with pytest.raises(ValueError, match="10 bands"):  # m-brick-kiln has 10 bands, not 12
         GeoBenchS2Bands(FakeGeobenchDataset([]), "m-brick-kiln", np.zeros(12), np.ones(12))
     with pytest.raises(TypeError, match="integer class label"):
@@ -279,3 +279,53 @@ def test_the_script_cuts_a_subset_from_the_cached_all_band_statistics(tmp_path, 
     assert torch.equal(model.seen[0]["imgs"], all_bands["imgs"][:, :3])
     assert torch.equal(model.seen[0]["chn_ids"], all_bands["chn_ids"][:, :3])
     assert (tmp_path / "m-eurosat" / "panopticon_vitb14-rgb-size28" / "test.npz").is_file()
+
+
+# ---- sensors other than Sentinel-2 ----
+
+
+def test_forestnet_gets_the_landsat_8_bands_with_their_wavelengths():
+    stored = [10, 20, 30, 40, 50, 60]  # stored as red, green, blue, near infrared, SWIR 1, SWIR 2
+    x, label = item("m-forestnet", stored)
+
+    assert x[:, 0, 0].tolist() == stored and label == 3
+    chn_ids = GeoBenchS2Bands(FakeGeobenchDataset([]), "m-forestnet", *no_scaling("m-forestnet")).chn_ids
+    np.testing.assert_allclose(chn_ids, [654.29, 560.99, 482.63, 864.61, 1608.75, 2203.50], rtol=1e-6)
+
+
+def test_forestnet_band_subsets_split_rgb_from_the_three_infrared_bands():
+    samples = FakeGeobenchDataset([make_sample([10, 20, 30, 40, 50, 60])])
+    stats = (np.array([0.0, 0, 0, 40, 40, 40]), np.array([1.0, 1, 1, 10, 10, 10]))
+    rgb = GeoBenchS2Bands(samples, "m-forestnet", *stats, size=8, bands="rgb")
+    infrared = GeoBenchS2Bands(samples, "m-forestnet", *stats, size=8, bands="nonrgb")
+
+    assert rgb[0][0][:, 0, 0].tolist() == [10, 20, 30]
+    assert infrared[0][0][:, 0, 0].tolist() == [0, 1, 2]  # with their own mean and std
+    assert (rgb.chn_ids < 700).all() and (infrared.chn_ids > 800).all()
+
+
+def test_a_stored_0_is_a_dark_pixel_and_not_missing_in_8_bit_images():
+    x, _ = item("m-forestnet", [10, 20, 0, 40, 50, 60], stats=(np.full(6, 30.0), np.full(6, 10.0)))
+
+    assert x[2, 0, 0] == -3  # Sentinel-2's "no data" would have become 0
+
+
+def test_an_rgb_only_task_has_no_set_without_rgb():
+    x, _ = item("m-pv4ger", [10, 20, 30])
+
+    assert x[:, 0, 0].tolist() == [10, 20, 30]
+    assert task_bands("m-pv4ger", "rgb") == task_bands("m-pv4ger")
+    with pytest.raises(ValueError, match="m-pv4ger has no bands besides RGB"):
+        task_bands("m-pv4ger", "nonrgb")
+
+
+def test_the_extract_script_takes_forestnet_and_only_the_rgb_of_pv4ger():
+    script = load_script("extract_features")
+
+    for bands in ("all", "rgb", "nonrgb"):
+        assert script.parse_args(["--task", "m-forestnet", "--panopticon", "--panopticon-bands", bands]).panopticon
+    assert script.parse_args(["--task", "m-pv4ger", "--panopticon", "--panopticon-bands", "rgb"]).panopticon
+    with pytest.raises(SystemExit):
+        script.parse_args(["--task", "m-pv4ger", "--panopticon", "--panopticon-bands", "nonrgb"])
+    with pytest.raises(SystemExit):
+        script.parse_args(["--task", "m-nz-cattle", "--panopticon"])  # not a classification task

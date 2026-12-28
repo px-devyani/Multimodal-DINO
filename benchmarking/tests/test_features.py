@@ -454,4 +454,4 @@ def test_panopticon_folder_name_and_the_options_it_cannot_be_combined_with(tmp_p
         with pytest.raises(SystemExit):
             script.parse_args(["--task", "m-eurosat", "--panopticon", *extra])
     with pytest.raises(SystemExit):
-        script.parse_args(["--task", "m-forestnet", "--panopticon"])  # not a Sentinel-2 task
+        script.parse_args(["--task", "m-nz-cattle", "--panopticon"])  # not a task with a known band layout

@@ -18,8 +18,9 @@ that same preprocessing, as the baseline to compare a finetuned model with:
     python benchmarking/scripts/extract_features.py --task m-eurosat --fixed-rgb \
         --weights weights/dinov3_vitl16_pretrain_sat493m-eadcf0ff.pth
 
---panopticon runs the Panopticon foundation model instead of DINOv3, on all Sentinel-2 bands the task has,
-each z-scored with its mean and std over the task's train split (<out>/<task>/panopticon_band_stats.json).
+--panopticon runs the Panopticon foundation model instead of DINOv3, on all bands the task has (Sentinel-2;
+Landsat 8 for m-forestnet; aerial RGB for m-pv4ger), each z-scored with its mean and std over the task's train
+split (<out>/<task>/panopticon_band_stats.json).
 Features go to <out>/<task>/panopticon_vitb14-allbands/:
     python benchmarking/scripts/extract_features.py --task m-eurosat --panopticon
 --panopticon-bands rgb or nonrgb gives it only those bands, with the same statistics; the folder is then
@@ -42,11 +43,11 @@ import torch  # noqa: E402
 from misc.backbone import default_device, load_backbone, use_full_precision_convolutions  # noqa: E402
 from benchmarking.data import IMAGENET_MEAN, IMAGENET_STD, SAT_MEAN, SAT_STD, GeoBenchRGB, sample_to_rgb  # noqa: E402
 from benchmarking.data_gb2 import GB2_TASKS, find_gb2_task  # noqa: E402
-from benchmarking.data_s2 import S2_LAYOUTS, GeoBenchS2, RGBOnly, ZeroExtraBands  # noqa: E402
+from benchmarking.data_s2 import GeoBenchS2, RGBOnly, ZeroExtraBands  # noqa: E402
 from benchmarking.features import cached_extract, load_or_compute_stats  # noqa: E402
 from benchmarking.panopticon import (  # noqa: E402
-    BAND_SUBSETS, PATCH_SIZE as PANOPTICON_PATCH_SIZE, GeoBenchS2Bands, load_or_compute_band_stats, load_panopticon,
-    panopticon_extract,
+    BAND_SUBSETS, PANOPTICON_TASKS, PATCH_SIZE as PANOPTICON_PATCH_SIZE, GeoBenchS2Bands, load_or_compute_band_stats,
+    load_panopticon, panopticon_extract, task_bands,
 )
 from finetuning.data import EXTRA_BANDS, extra_band_stats  # noqa: E402
 from finetuning.model import build_model, load_trainable_state_dict  # noqa: E402
@@ -81,7 +82,7 @@ def parse_args(argv=None):
     p.add_argument("--mmearth", default=str(ROOT / "data" / "mmearth" / "data_100k_v001"),
                    help="folder with MMEarth's band statistics; with --adapter the run's own data folder is used")
     p.add_argument("--panopticon", action="store_true",
-                   help="the Panopticon model on all Sentinel-2 bands of the task, instead of DINOv3")
+                   help="the Panopticon model on all bands of the task, instead of DINOv3")
     p.add_argument("--panopticon-bands", default="all", choices=BAND_SUBSETS,
                    help="with --panopticon: every band of the task, only RGB, or every band but RGB")
     p.add_argument("--gb2-dir", type=Path, default=Path.home() / "dataset" / "geobench2",
@@ -92,8 +93,12 @@ def parse_args(argv=None):
     if args.panopticon:
         if args.adapter or args.fixed_rgb or args.weights or args.window:
             p.error("--panopticon cannot be combined with --adapter, --fixed-rgb, --weights or --window")
-        if args.task not in S2_LAYOUTS:
-            p.error(f"--panopticon needs a Sentinel-2 task: {sorted(S2_LAYOUTS)}")
+        if args.task not in PANOPTICON_TASKS:
+            p.error(f"--panopticon needs one of these tasks: {sorted(PANOPTICON_TASKS)}")
+        try:
+            task_bands(args.task, args.panopticon_bands)
+        except ValueError as error:  # an RGB-only task has no nonrgb set
+            p.error(str(error))
         if args.size % PANOPTICON_PATCH_SIZE:
             p.error(f"with --panopticon, --size must be a multiple of {PANOPTICON_PATCH_SIZE}")
     if args.panopticon_bands != "all" and not args.panopticon:
