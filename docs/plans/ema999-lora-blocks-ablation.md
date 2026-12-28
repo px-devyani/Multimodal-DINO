@@ -74,9 +74,9 @@ python -u finetuning/scripts/train.py --weights weights/dinov3_vitl16_pretrain_s
   the step 0 monitor values equal plain DINOv3's (kNN 43.71).
 
 ### Phase 3: Evaluation and write-up (needs Phases 1 and 2)
-- [ ] The same 6 classification and 6 segmentation tasks as the finished run, 12 bands and RGB only.
-- [ ] Rerun the probes of the baseline and the finished run from their cached features, to get the new metrics for them.
-- [ ] Verify: their old scores come out unchanged. Results document with macro-F1, per-class accuracy, mIoU and
+- [x] The same 6 classification and 6 segmentation tasks as the finished run, 12 bands and RGB only.
+- [x] Rerun the probes of the baseline and the finished run from their cached features, to get the new metrics for them.
+- [x] Verify: their old scores come out unchanged. Results document with macro-F1, per-class accuracy, mIoU and
   per-class IoU, with class names.
 
 ## Risks
@@ -95,6 +95,9 @@ not measured; the first 100 steps of each run will show it.
 - Per-class accuracy is recall, as proposed in the approved plan.
 
 ## Progress log
+- **Phase 3 (2026-12-26): done.** Results: [ema999-lora-blocks-ablation.md](../results/ema999-lora-blocks-ablation.md).
+  104 of 108 old scores are unchanged. Four of the EMA 0.994 run differ (at most 1.2 points, m-so2sat) because of the other
+  GPU: the code from before the metrics change gives the same new values there.
 - **Phase 2 (2026-12-24): running.** The 3-block run started at 11:31 UTC. Its config differs from the finished run only in EMA
   and output folder, and its step 0 kNN is 43.71. The 0, 6 and 24-block runs are queued behind it
   (`results/logs/ema999-queue.log` on the server).
