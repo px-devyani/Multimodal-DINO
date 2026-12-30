@@ -24,6 +24,9 @@ Example (--features dino, or Panopticon on all, rgb or nonrgb bands):
 benchmarking/scripts/compare_segmentation.py. --adapter-bands rgb sets its extra bands to 0:
     python benchmarking/scripts/diagnose_segmentation.py --features adapter --adapter weights/finetuned/<run>
 The web weights need --features dino --norm imagenet; a finetuned model gets the normalisation of its training.
+
+--features sam3 extracts the tokens of SAM 3's image encoder on DINOv3's grid, also for compare_segmentation.py.
+--scale 2, with dino or sam3, gives twice as many tokens per side: DINOv3's input is enlarged, SAM 3 is averaged less.
 """
 
 import argparse
@@ -44,6 +47,7 @@ from benchmarking.data import RGB_NORMS  # noqa: E402
 from benchmarking.complementarity import class_owner, error_overlap, fit_ridge, total_r2  # noqa: E402
 from benchmarking.dataset_specs import DATASETS, IGNORE, DatasetSpec  # noqa: E402
 from benchmarking.panopticon import load_panopticon  # noqa: E402
+from benchmarking.sam3 import SAM3_MEAN, SAM3_SIZE, SAM3_STD, load_sam3_encoder, sam3_tokens  # noqa: E402
 from benchmarking.scripts.extract_features import find_task, load_adapted  # noqa: E402
 from benchmarking.segmentation import (  # noqa: E402
     EVAL_SPLITS, SPLITS, SegmentationTiles, bootstrap_iou, bootstrap_r2, cell, dino_tokens, fit_and_predict,
@@ -78,8 +82,8 @@ def parse_args(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--task", default="m-SA-crop-type", choices=tuple(DATASETS))
     step = p.add_mutually_exclusive_group(required=True)
-    step.add_argument("--features", choices=("dino", "all", "rgb", "nonrgb", "adapter"),
-                      help="extract: DINOv3 on RGB, Panopticon on these bands, or a finetuned model")
+    step.add_argument("--features", choices=("dino", "all", "rgb", "nonrgb", "adapter", "sam3"),
+                      help="extract: DINOv3 on RGB, Panopticon on these bands, a finetuned model, or SAM 3 on RGB")
     step.add_argument("--diagnose", action="store_true", help="compare the extracted features")
     p.add_argument("--benchmark-dir", default=None, help="defaults to $GEO_BENCH_DIR/segmentation_v1.0")
     p.add_argument("--gb2-dir", type=Path, default=Path.home() / "dataset" / "geobench2",
@@ -91,6 +95,8 @@ def parse_args(argv=None):
     p.add_argument("--which", default="teacher", choices=("teacher", "student"), help="with --features adapter")
     p.add_argument("--adapter-bands", default="all", choices=("all", "rgb"),
                    help="with --features adapter: every band, or RGB with the extra bands set to 0")
+    p.add_argument("--scale", type=int, default=1, choices=(1, 2),
+                   help="with --features dino or sam3: tokens per side, as a multiple of the usual grid")
     p.add_argument("--model", default="dinov3_vitl16")
     p.add_argument("--device", default=default_device())
     p.add_argument("--batch-size", type=int, default=32)
@@ -111,6 +117,8 @@ def parse_args(argv=None):
         p.error("--adapter-bands only applies to --features adapter")
     if args.norm != "sat" and args.features != "dino":
         p.error("--norm only applies to --features dino")
+    if args.scale != 1 and args.features not in ("dino", "sam3"):
+        p.error("--scale only applies to --features dino and sam3")
     return args
 
 
@@ -124,8 +132,8 @@ def extract_tokens(dataset, tokens_of, args) -> tuple[np.ndarray, np.ndarray, np
     return np.concatenate(tokens), np.concatenate(masks), np.array(places)
 
 
-def dino_tag(features: str, spec: DatasetSpec, norm: str = "sat") -> str:
-    return f"{features}-fixedrgb" + (f"-{norm}norm" if norm != "sat" else "") + f"-size{spec.dino_size}"
+def dino_tag(features: str, spec: DatasetSpec, norm: str = "sat", scale: int = 1) -> str:
+    return f"{features}-fixedrgb" + (f"-{norm}norm" if norm != "sat" else "") + f"-size{spec.dino_size * scale}"
 
 
 def rgb_options(norm: str) -> dict:
@@ -138,8 +146,8 @@ def extract_all_splits(task, folder: Path, args):
     spec = DATASETS[args.task]
 
     if args.features == "dino":
-        tag = dino_tag(f"{args.model}-{Path(args.weights).stem}", spec, args.norm)
-        options = {"size": spec.dino_size, "bands": "fixedrgb", **rgb_options(args.norm)}
+        tag = dino_tag(f"{args.model}-{Path(args.weights).stem}", spec, args.norm, args.scale)
+        options = {"size": spec.dino_size * args.scale, "bands": "fixedrgb", **rgb_options(args.norm)}
         model = load_backbone(args.model, weights=args.weights, device=args.device)
     elif args.features == "adapter":
         model, config, step = load_adapted(args.adapter, args.which, args.device)
@@ -148,6 +156,11 @@ def extract_all_splits(task, folder: Path, args):
         mean, std = extra_band_stats(config["data"])
         options = {"mean": mean, "std": std, "size": spec.dino_size, "bands": "finetuned-rgb" if rgb_only else "finetuned"}
         options |= rgb_options(config.get("norm", "sat"))  # absent in runs from before train.py had --norm
+    elif args.features == "sam3":
+        grid = spec.grid * args.scale
+        tag = f"sam3-fixedrgb-size{SAM3_SIZE}-grid{grid}"
+        options = {"size": SAM3_SIZE, "bands": "fixedrgb", "rgb_mean": SAM3_MEAN, "rgb_std": SAM3_STD}
+        model = load_sam3_encoder(args.device)
     else:
         tag = PANOPTICON_TAGS[args.features]
         mean, std = load_or_compute_band_stats(
@@ -162,8 +175,12 @@ def extract_all_splits(task, folder: Path, args):
             print(f"[{args.task}] {split}: already at {path}")
             continue
         dataset = SegmentationTiles(task.get_dataset(split=split), args.task, **options)
-        tokens_of = functools.partial(dino_tokens, model) if args.features in ("dino", "adapter") else \
-            functools.partial(panopticon_tokens, model, chn_ids=dataset.chn_ids)
+        if args.features == "sam3":
+            tokens_of = functools.partial(sam3_tokens, model, grid=grid)
+        elif args.features in ("dino", "adapter"):
+            tokens_of = functools.partial(dino_tokens, model)
+        else:
+            tokens_of = functools.partial(panopticon_tokens, model, chn_ids=dataset.chn_ids)
         tokens, masks, places = extract_tokens(dataset, tokens_of, args)
 
         labels = folder / "labels" / f"{split}.npz"

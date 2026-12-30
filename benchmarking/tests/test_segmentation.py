@@ -307,6 +307,27 @@ def test_script_normalises_rgb_as_the_model_was_trained(tmp_path, monkeypatch):
             script.parse_args([*other, "--norm", "imagenet"])
 
 
+def test_script_enlarges_dinos_input_at_scale_2(tmp_path, monkeypatch):
+    script = load_script("diagnose_segmentation")
+    tiles = FakeGeobenchDataset([make_tile([checker()] * 13, np.ones((256, 256)))])
+    monkeypatch.setattr(script, "find_task", lambda *a: type("T", (), {"get_dataset": lambda self, split: tiles})())
+    monkeypatch.setattr(script, "load_backbone", lambda *a, **k: PatchMeans(16))
+    script.main(["--features", "dino", "--weights", "w.pth", "--scale", "2", "--device", "cpu", "--workers", "0",
+                 "--out", str(tmp_path)])
+
+    tokens = np.load(tmp_path / "segmentation" / TASK / "dinov3_vitl16-w-fixedrgb-size512" / "test.npy")
+    assert tokens.shape == (1, 32, 32, 5)
+
+
+@pytest.mark.parametrize("wrong", [
+    ["--features", "all", "--scale", "2"], ["--diagnose", "--scale", "2"], ["--features", "sam3", "--scale", "3"],
+    ["--features", "sam3", "--weights", "w.pth"], ["--features", "sam3", "--norm", "imagenet"],
+])
+def test_script_refuses_options_that_do_not_go_together(wrong):
+    with pytest.raises(SystemExit):
+        load_script("diagnose_segmentation").parse_args(wrong)
+
+
 # ---- the diagnosis: head, regions, bootstrap ----
 
 

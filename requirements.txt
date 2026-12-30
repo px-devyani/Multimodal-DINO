@@ -19,4 +19,4 @@ termcolor
 torchmetrics
 # Tests
 pytest
-transformers  # only for tests/test_convert.py cross-check against the Hub model
+transformers  # SAM 3 (benchmarking/sam3.py), and tests/test_convert.py's cross-check against the Hub model
