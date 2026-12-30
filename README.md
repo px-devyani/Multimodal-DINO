@@ -92,6 +92,10 @@ patch tokens (`--adapter-bands rgb`: extra bands at 0; `--gb2-dir`: folder of th
 `compare_segmentation.py` compares such token folders (mIoU, 95% intervals over places). Results:
 [docs/results/finetuned-10ep-vs-dino.md](docs/results/finetuned-10ep-vs-dino.md).
 
+SAM 3's frozen image encoder on the same segmentation tasks: `diagnose_segmentation.py --task <task> --features sam3`. It needs
+`facebook/sam3` from Hugging Face (gated: accept Meta's terms first). `--scale 2` gives twice as many tokens per side, for `sam3` and `dino`. Results:
+[docs/results/sam3-semantic-segmentation.md](docs/results/sam3-semantic-segmentation.md).
+
 ## Finetuning data: MMEarth100k
 ```bash
 .venv/bin/python finetuning/scripts/download_mmearth.py                      # 48 GB -> data/mmearth/data_100k_v001/
