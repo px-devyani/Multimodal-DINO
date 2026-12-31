@@ -1,7 +1,7 @@
 # Plan: name the crop of SAM 3 segments from the 12 Sentinel-2 bands, three ways
 - **Date:** 2026-12-31
 - **Research:** literature search in chat on 2026-12-31 (sources at the end); [sa-crop-what-dino-misses.md](../research/sa-crop-what-dino-misses.md)
-- **Status:** In progress (Phase 1: code done, run on the server open)
+- **Status:** In progress (Phases 1 to 3 done; Phase 4: script done, run on the server open)
 
 ## Goal
 A table for `m-SA-crop-type` that says which of three small models names a segment best, from the 12 bands inside it:
@@ -104,25 +104,25 @@ After each phase the full suite, as three parts at once, then I stop for review:
 - [x] Tests first, with a stand-in for SAM 3: smaller masks end on top; separate parts become separate segments; areas under 64 px and a tile without masks give
   0; the image is RGB in the right order; a stopped run continues and gives the same file; the drawn tiles are the same for the same seed.
 - [x] Changes: `sam3.py`, `predict_sam3_segments.py`.
-- [ ] Verify: full suite; 5 real tiles with time per tile, on the server, reported before the long run; then all 5,000 tiles there.
+- [x] Verify: full suite; 5 real tiles with time per tile, on the server, reported before the long run; then all 5,000 tiles there.
 
 ### Phase 2: Segments to inputs
-- [ ] Tests first: the crop is the most common label; unlabelled pixels do not vote; the two rules for training and scoring; means and spread match a hand-made
+- [x] Tests first: the crop is the most common label; unlabelled pixels do not vote; the two rules for training and scoring; means and spread match a hand-made
   example; in a masked crop the outside is 0 and the mask channel marks it; a large segment is shrunk whole; pixel sets only hold pixels of the segment and
   mark the padding; scaling uses train tiles only.
-- [ ] Changes: `segment_data.py`.
-- [ ] Verify: full suite; number of segments and crops per split; six crops drawn for you to check.
+- [x] Changes: `segment_data.py`.
+- [x] Verify: full suite; number of segments and crops per split; six crops drawn for you to check.
 
 ### Phase 3: Models A, B and C
-- [ ] Tests first: output has 9 scores; values outside the segment do not change B's or C's answer; the order of the pixels does not change C's answer; each model learns
+- [x] Tests first: output has 9 scores; values outside the segment do not change B's or C's answer; the order of the pixels does not change C's answer; each model learns
   a few made-up segments by heart; same seed, same result.
-- [ ] Changes: `segment_models.py`.
-- [ ] Verify: full suite; one epoch of each on real data, time reported.
+- [x] Changes: `segment_models.py`.
+- [x] Verify: full suite; one epoch of each on real data, time reported.
 
 ### Phase 4: Comparison
-- [ ] Tests first: settings never come from valid or test; perfect names score 100; unnamed ground counts as wrong in mIoU; equal models differ by 0; a tiny run
+- [x] Tests first: settings never come from valid or test; perfect names score 100; unnamed ground counts as wrong in mIoU; equal models differ by 0; a tiny run
   writes table and maps.
-- [ ] Changes: `name_segments.py`.
+- [x] Changes: `name_segments.py`.
 - [ ] Run on the server: A, the mean alone, B, C with 1 and 2 layers. Results document, README lines, maps of tiles 185, 419, 743 and 603.
 - [ ] Verify: full suite; tables match the stored JSON.
 
@@ -147,10 +147,56 @@ After each phase the full suite, as three parts at once, then I stop for review:
 - No paper was found that tests exactly B or C on one-date crops.
 
 ## Progress log
-- **Phase 1, code (2026-12-31): done, not committed.** Full suite on the Mac: 518 passed, 7 skipped.
+- **Phase 1, code (2026-12-31): done, committed as `3bf3131`.** Full suite on the Mac: 518 passed, 7 skipped.
   - Five random test tiles with the real SAM 3 on the Mac: 59 segments per tile, 76% of the ground, none under 64 px, 4.6 s per tile. Classes and places
     equal the ones stored for the edge maps.
   - Server checked: A100 80 GB, idle. The repo (at `82e599c`, clean but for four untracked files), the dataset and SAM 3's weights are there.
   - SAM 3 there: 0.63 s per tile with `OMP_NUM_THREADS=8`, so about 53 min for 5,000 tiles one after the other. The splits can run at the same time.
   - Half precision does not work on the A100 (torchvision's nms wants equal types), so full precision is used everywhere.
-  - Open: commit and push, then the run on all 5,000 tiles.
+- **Phase 1, run (2026-12-31): done, on the server at `3bf3131`,** all 5,000 tiles in 66 min, the three splits at the same time.
+  Full suite there: 522 passed, 2 skipped, 1 failed (the thinning test in `test_edges.py` that already failed there on 2026-12-30).
+
+  | | train | valid | test |
+  |---|---|---|---|
+  | Segments per tile | 45 | 41 | 44 |
+  | Segments at least half labelled | 78,285 | 21,057 | 22,036 |
+  | Of those, at least 80% one crop | 74,976 | 20,189 | 21,169 |
+  | Labelled ground in a segment | 81.9% | 82.6% | 82.6% |
+  | Labelled ground in a segment that is at least half labelled | 79.0% | 78.4% | 79.0% |
+  | Labelled pixels right if every such segment got its best name | 75.7% | 75.3% | 75.8% |
+
+  - So about 24% of the labelled pixels are wrong or without a name whatever the naming model does. This limits the mIoU, not the scores per segment.
+  - Rarest crop: Canola, 2,774 train segments; most common: Wine grapes, 17,638. 14 train and 6 valid tiles have no segment.
+  - Classes and places equal the stored labels; no place is in two splits; no segment is under 64 px.
+  - Files, only on the server, not in git: `features/segments/m-SA-crop-type/sam3-points16/{train,valid,test}.npz`, 28 MB.
+- **Phase 2 (2026-12-31): done, not committed.** Full suite on the Mac: 534 passed, 7 skipped, 16 of them new.
+  - Segments per split, before and after the 80% rule: train 78,285 / 74,976, valid 21,057 / 20,189, test 22,036 / 21,169, the same as counted in Phase 1.
+  - On 300 train and 150 test tiles: all values finite; crops are 0 outside the segment; the mean of a crop equals A's mean.
+  - 22% of the segments are longer than 64 px and are shrunk for B. 27% have fewer than 256 pixels; C gets all of them, the rest is marked as padding.
+  - Scaled values reach 23 standard deviations in single very bright pixels. Not clipped; to be watched in Phase 3.
+  - Inputs are built in memory in 13 ms per tile on the Mac, so about 1 min for all tiles, and are not stored. All train crops take 8 GB, for the server only.
+- **Phase 3 (2026-12-31): done, not committed.** Full suite on the Mac: 563 passed, 7 skipped, 29 of them new.
+  - First look on the Mac (M5 GPU): trained on 8,001 segments of 300 train tiles, scored on 3,016 segments of 150 valid tiles. One seed, one learning rate
+    (2e-3), few epochs, nothing tuned. **This is a check that the models learn, not the comparison.**
+
+  | Model | Weights | Epochs | Time per epoch | Named right | Macro F1 |
+  |---|---|---|---|---|---|
+  | Always the most common crop | | | | 18.9% | 3.5 |
+  | A, mean only | 1,417 | 30 | under 0.1 s | 35.2% | 23.2 |
+  | A, mean and spread | 2,185 | 30 | under 0.1 s | 39.6% | 29.0 |
+  | B, masked CNN | 97,513 | 5 | 2.4 s | 42.1% | 32.2 |
+  | C, 1 layer | 35,081 | 5 | 3.2 s | 43.1% | 33.9 |
+  | C, 2 layers | 68,553 | 5 | 6.8 s | 43.8% | 34.5 |
+
+  - All 74,976 train segments are 9.4 times as many. Calculated for the Mac, 6 runs of 30 epochs: B about 1.1 h, C about 1.5 h (1 layer) and 3.2 h (2 layers).
+  - Not timed on the server, because that needs a commit and push. To be done at the start of Phase 4.
+  - The very bright pixels (up to 23 standard deviations) did not disturb the training.
+- **Phase 4, script (2026-12-31): done, not committed.** Full suite on the Mac: 571 passed, 7 skipped, 8 of them new.
+  - Trial of the whole script on the Mac: 300 random tiles per split (plus the four map tiles), 3 epochs, 1 learning rate, 1 seed; 4 min 51 s. Table, JSON and maps are written.
+    Nothing was picked from its valid or test scores, and they are not results.
+  - Scoring all 1,000 test tiles: 0.6 s per model and seed, 6 s per pair of models.
+  - Best possible mIoU on test with these segments: 72.8.
+  - **Open, settings:** with the same 3 epochs, A is far behind (macro F1 15) although it reached 29 with 30 epochs in Phase 3. A learns slowly but costs almost
+    nothing, so the default choice (learning rates 3e-4, 1e-3, 3e-3; 10 or 30 epochs) could be unfair to it. Proposal: add 1e-2 to the learning rates, for all
+    models alike, and extend the list for any model whose best setting is at its edge. The script names those models under its table.
+  - Next: commit and push Phases 2 to 4, time one epoch on the server, then the full run.
