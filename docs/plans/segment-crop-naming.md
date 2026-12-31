@@ -1,7 +1,7 @@
 # Plan: name the crop of SAM 3 segments from the 12 Sentinel-2 bands, three ways
 - **Date:** 2026-12-31
 - **Research:** literature search in chat on 2026-12-31 (sources at the end); [sa-crop-what-dino-misses.md](../research/sa-crop-what-dino-misses.md)
-- **Status:** In progress (Phases 1 to 3 done; Phase 4: script done, run on the server open)
+- **Status:** In progress (Phases 1 to 3 done; Phase 4: script done, run on the server stopped before its end, to be resumed)
 
 ## Goal
 A table for `m-SA-crop-type` that says which of three small models names a segment best, from the 12 bands inside it:
@@ -200,3 +200,38 @@ After each phase the full suite, as three parts at once, then I stop for review:
     nothing, so the default choice (learning rates 3e-4, 1e-3, 3e-3; 10 or 30 epochs) could be unfair to it. Proposal: add 1e-2 to the learning rates, for all
     models alike, and extend the list for any model whose best setting is at its edge. The script names those models under its table.
   - Next: commit and push Phases 2 to 4, time one epoch on the server, then the full run.
+- **Phase 4, first run on the server (2026-12-31, `e4380e0`): not finished.** The pod was switched off after about 2 h 45 min. `name_segments.py` only writes at
+  its end, so its scores are lost, except for these lines of its log. Full suite there: 575 passed, 2 skipped, 1 failed (the known thinning test).
+  - Tried for all models: learning rates 3e-4, 1e-3, 3e-3, 1e-2 with 10, 30, 100 epochs. 100 epochs were added so that A is not trained too briefly.
+
+  | Model | Learning rate | Epochs | Valid macro F1 per segment, 3 seeds | Minutes |
+  |---|---|---|---|---|
+  | A, mean only | 1e-2 | 100 | 42.2 | 4 |
+  | A, mean and spread | 1e-2 | 100 | 44.7 | 4 |
+  | B, masked CNN | 1e-3 | 100 | 50.1 | 60 |
+  | C, 1 layer | 1e-3 | 100 | 50.1 | 39 |
+  | C, 2 layers | not picked | | | |
+
+  - All four chose the most epochs tried, and A also the highest learning rate, so longer training may still help.
+- **Whole-image scores, wanted by the user to compare with DINOv3 (2026-12-31).** Every SAM 3 segment gets a name, every labelled pixel counts, ground without a
+  segment is wrong. A trained on the Mac with the settings above, 3 seeds. In %.
+
+  | Model | Valid mIoU / F1 | Test mIoU / F1 |
+  |---|---|---|
+  | A, mean only | 23.6 / 37.2 | 24.7 / 38.7 |
+  | A, mean and spread | 26.9 / 41.2 | 27.4 / 42.0 |
+  | B, C | open | open |
+  | DINOv3, linear head, 16 x 16 tokens (F1 calculated from the stored IoU per crop) | 35.2 / 49.4 | 31.9 / 46.3 |
+  | DINOv3, linear head, 32 x 32 tokens (same) | 37.2 / 51.6 | 34.5 / 49.0 |
+  | DINOv3, DPT decoder, 1 seed | 39.0 / 53.6 | 37.2 / 52.0 |
+  | Every segment named as well as possible | 75.7 / 86.1 | 75.6 / 86.0 |
+
+  - On pixels inside a segment only, test mIoU is 31.3 for A (mean and spread) and 38.1 for DINOv3 with DPT: most of the gap is naming, not missing outlines.
+  - A is ahead of DINOv3 (DPT) on Canola only (24.6 against 18.3 test IoU); its largest gap is Wine grapes (37.6 against 74.1).
+- **To resume** (files not in git, on the Mac): `results/segments/image_bc.py` trains and scores A, B, C on whole images and saves models and maps. It ran through on
+  60 tiles; it has not been run in full. It reads settings from the log of `name_segments.py` on the server and stops if a model has none there and that job is gone.
+  1. Check that the log and segments are still in `/workspace/dinov3-geobench/results/segments/` and `features/segments/`; the Mac has the segments too.
+  2. Pick C's settings with 2 layers: the same 12 combinations.
+  3. Run `KINDS="stats cnn transformer1 transformer2" python image_bc.py <out folder>`; A should give the numbers above again.
+  4. Decide whether `name_segments.py` is still run in full, for the intervals, the sizes and the half-data check.
+  - DINOv3's DPT maps are in `results/segments/dinov3-dpt-maps/`.
