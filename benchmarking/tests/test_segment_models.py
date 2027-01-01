@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from benchmarking import segment_models as models
-from benchmarking.segment_data import SegmentInputs, masked_crop, mean_and_spread
+from benchmarking.segment_data import SegmentDates, SegmentInputs, masked_crop, mean_and_spread
 
 BANDS, CROPS, SIZE = 12, 9, 16
 
@@ -147,3 +147,93 @@ def test_padding_does_not_change_the_answer(kind):
 
 def test_the_two_transformers_differ_by_one_layer():
     assert [len(fresh(kind).layers.layers) for kind in ("transformer1", "transformer2")] == [1, 2]
+
+
+# ---- C with all dates ----
+
+DATES = 5
+
+
+def made_up_dates(n=24, seed=0):
+    """Two crops with the same values, but one goes up and the other down over the dates. Each place lacks two dates."""
+    rng = np.random.default_rng(seed)
+    images, empty, dates = [], [], np.full((n, DATES), -1)
+    for i in range(n):
+        for date in np.sort(rng.permutation(DATES)[:3]):
+            value = (date - 2) * (1 if i % 2 else -1)
+            dates[i, date] = len(images)
+            images.append(value + rng.normal(0, 0.1, (64, BANDS)))
+            empty.append(np.zeros(64, dtype=bool))
+    areas = rng.integers(20, 40, n)
+    positions = np.concatenate([rng.permutation(64)[:area] for area in areas])
+    return SegmentDates({"crop": np.arange(n) % 2, "area": areas}, positions, np.cumsum(areas) - areas, dates,
+                        np.stack(images).astype(np.float16), np.stack(empty))
+
+
+def dated_batch(batch=3, n=20):
+    return torch.randn(batch, DATES, n, BANDS), torch.zeros(batch, DATES, n, dtype=torch.bool)
+
+
+def test_dates_give_one_score_per_crop_for_any_number_of_dates():
+    pixels, padding = dated_batch()
+    padding[0, 1:] = True  # one date
+    padding[1] = True  # none at all, such as a black image
+
+    scores = fresh("dates")(pixels, padding)
+    assert scores.shape == (3, CROPS) and scores.isfinite().all()
+
+
+def test_a_missing_date_and_pixels_without_data_do_not_change_the_answer():
+    pixels, padding = dated_batch()
+    padding[:, 2], padding[:, 4, 10:] = True, True
+    other = torch.where(padding[..., None], 50.0, pixels)
+
+    model = fresh("dates")
+    torch.testing.assert_close(model(other, padding), model(pixels, padding), atol=1e-5, rtol=0)
+
+
+def test_the_order_of_the_dates_matters_and_that_of_the_pixels_does_not():
+    pixels, padding = dated_batch()
+    model = fresh("dates")
+
+    assert not torch.allclose(model(pixels.flip(1), padding), model(pixels, padding), atol=1e-4)
+    shuffled = pixels[:, :, torch.randperm(20)]
+    torch.testing.assert_close(model(shuffled, padding), model(pixels, padding), atol=1e-5, rtol=0)
+
+
+def test_a_batch_reads_the_same_positions_on_every_date():
+    inputs = made_up_dates()
+    inputs.images[:] = np.arange(64)[None, :, None]  # a pixel's value is its position
+    pixels, padding = models.Batches("dates", inputs, "cpu").get(
+        torch.arange(4), torch.Generator().manual_seed(0), training=False
+    )
+
+    assert pixels.shape == (4, DATES, models.N_PIXELS, BANDS)
+    for i in range(4):
+        have = inputs.dates[i] >= 0
+        assert padding[i, ~have].all() and ((~padding[i, have]).sum(1) == inputs.table["area"][i]).all()
+        first, *others = pixels[i, have]
+        assert all(torch.equal(first, other) for other in others)
+        mine = inputs.positions[inputs.starts[i] :][: inputs.table["area"][i]]
+        assert sorted(first[~padding[i, have][0], 0].tolist()) == sorted(mine.tolist())
+
+
+def test_training_sees_any_number_of_dates_and_predicting_sees_all():
+    inputs = made_up_dates()
+    batches, generator = models.Batches("dates", inputs, "cpu"), torch.Generator().manual_seed(0)
+
+    def dates_seen(training):
+        padding = batches.get(torch.arange(24), generator, training)[1]
+        return (~padding.all(2)).sum(1)
+
+    assert set(torch.cat([dates_seen(True) for _ in range(5)]).tolist()) == {1, 2, 3}
+    assert (dates_seen(False) == 3).all()
+
+
+def test_dates_learn_crops_that_only_differ_in_their_course_over_time():
+    train, new = made_up_dates(200), made_up_dates(60, seed=1)
+    runs = [models.train("dates", train, np.arange(200), 2, lr=2e-3, epochs=15, seed=0, batch_size=50) for _ in range(2)]
+
+    scores = [models.predict(model, "dates", new, np.arange(60)) for model in runs]
+    np.testing.assert_array_equal(*scores)
+    assert (scores[0].argmax(1) == new.table["crop"]).mean() > 0.95

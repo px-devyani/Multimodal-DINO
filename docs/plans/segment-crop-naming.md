@@ -1,7 +1,7 @@
 # Plan: name the crop of SAM 3 segments from the 12 Sentinel-2 bands, three ways
 - **Date:** 2026-12-31
 - **Research:** literature search in chat on 2026-12-31 (sources at the end); [sa-crop-what-dino-misses.md](../research/sa-crop-what-dino-misses.md)
-- **Status:** In progress (Phases 1 to 3 done; Phase 4: script done, run on the server stopped before its end, to be resumed)
+- **Status:** In progress (Phases 1 to 3 done; Phase 4: whole-image scores done, results document open)
 
 ## Goal
 A table for `m-SA-crop-type` that says which of three small models names a segment best, from the 12 bands inside it:
@@ -235,3 +235,18 @@ After each phase the full suite, as three parts at once, then I stop for review:
   3. Run `KINDS="stats cnn transformer1 transformer2" python image_bc.py <out folder>`; A should give the numbers above again.
   4. Decide whether `name_segments.py` is still run in full, for the intervals, the sizes and the half-data check.
   - DINOv3's DPT maps are in `results/segments/dinov3-dpt-maps/`.
+- **Whole-image scores of A, B and C (2027-01-01): done, on the server, in 39 min.** C with 2 layers had picked its settings after all, one minute before the pod was
+  switched off: learning rate 1e-3, 30 epochs, valid macro F1 per segment 50.4. A gave the same scores as on the Mac (within 0.1). 3 seeds; DINOv3 + DPT 1 run.
+
+  | Model | Valid mIoU / F1 | Test mIoU / F1 | Test, pixels in a segment only, mIoU / F1 | Test minus DINOv3 + DPT, mIoU, 95% over places |
+  |---|---|---|---|---|
+  | A, mean and spread | 26.9 / 41.3 | 27.4 / 42.0 | 31.3 / 46.5 | -9.8 [-11.8, -7.9] |
+  | B, masked CNN | 31.9 / 47.3 | 32.1 / 47.6 | 37.2 / 52.8 | -5.0 [-6.9, -3.2] |
+  | C, 1 layer | 31.5 / 46.8 | 31.4 / 46.7 | 36.2 / 51.8 | -5.8 [-7.6, -3.9] |
+  | C, 2 layers | 31.6 / 46.9 | 32.1 / 47.6 | 37.2 / 52.8 | -5.0 [-6.9, -3.3] |
+  | DINOv3 + DPT | 39.0 / 53.6 | 37.2 / 52.0 | 38.1 / 53.0 | |
+
+  - B minus A on test: +4.8 mIoU [+3.6, +5.9]. C (1 layer) minus A: +4.0 [+3.0, +5.0]. C (2 layers) minus B: 0.0 [-0.8, +0.7].
+  - Two layers against one: +0.7 [+0.2, +1.2] on test, +0.1 [-0.4, +0.6] on valid, so not settled.
+  - Test IoU, B against DINOv3 + DPT: Canola 31.6 / 18.3, Fallow 31.5 / 29.4, Wine grapes 50.5 / 74.1, Rooibos 33.6 / 45.9.
+  - Files on the Mac, not in git: `results/segments/server/whole-image/` (models, maps, scores), `compare_whole.py`, `whole-image-maps.png`.

@@ -200,3 +200,62 @@ def test_scaling_treats_the_three_inputs_alike_and_keeps_0_outside(split):
     np.testing.assert_allclose(np.sort(s.crops[0, 0][inside]), np.sort(mine[:, 0]), atol=5e-3)
     assert (s.crops[0][:, ~inside] == 0).all() and set(np.unique(s.crops[:, 12])) == {0, 1}
     assert raw.pixels.max() <= 1 and s.pixels.max() > 1  # the input is not changed
+
+
+# ---- all dates of a place ----
+
+
+@pytest.fixture
+def dated():
+    """Place a on dates 0, 1 and 3, given in another order, and place b on date 2. Each tile has its own segments."""
+    rng = np.random.default_rng(0)
+    names = ["a_3", "b_2", "a_0", "a_1"]
+    tiles = [make_tile(rng.integers(1, 255, (13, 32, 32)), np.ones((32, 32)), name=name) for name in names]
+    segments = np.stack([ground((0, 0, 10, 10, 1)), ground((5, 5, 20, 20, 1)),
+                         ground((0, 0, 9, 9, 1), (12, 12, 32, 32, 2)), ground((2, 2, 12, 12, 1))]).astype(np.uint16)
+    saved = {"segments": segments, "classes": np.zeros((4, 32, 32), dtype=np.uint8),
+             "places": np.array(["a", "b", "a", "a"]), "rows": np.arange(4)}
+    return FakeGeobenchDataset(tiles), saved
+
+
+def test_a_segment_finds_the_tiles_of_its_place_in_the_order_of_time(dated):
+    s = data.load_segment_dates(*dated, TASK)
+
+    assert s.table["tile"].tolist() == [0, 1, 2, 2, 3]
+    a, b = [2, 3, -1, 0, -1], [-1, -1, 1, -1, -1]
+    assert s.dates.tolist() == [a, b, a, a, a]
+
+
+def test_the_positions_of_a_segment_give_the_pixels_of_its_outline_on_each_date(dated):
+    dataset, saved = dated
+    s = data.load_segment_dates(dataset, saved, TASK)
+    one = data.load_segment_inputs(dataset, saved, TASK, crop_size=32)
+
+    for i, tile in enumerate(s.table["tile"]):
+        mine = slice(s.starts[i], s.starts[i] + s.table["area"][i])
+        np.testing.assert_array_equal(s.images[tile, s.positions[mine]], one.pixels[mine])
+        outline = saved["segments"][tile] == s.table["number"][i]
+        other = s.dates[i][s.dates[i] >= 0][0]
+        stored = data.raw_bands(dataset[int(other)], TASK) / data.S2_REFLECTANCE_SCALE
+        np.testing.assert_allclose(s.images[other, s.positions[mine]], stored[:, outline].T, atol=1e-3)
+
+
+def test_pixels_without_data_are_marked(dated):
+    dataset, saved = dated
+    for band in dataset[2].bands:
+        band.data[:5] = 0
+    s = data.load_segment_dates(dataset, saved, TASK)
+
+    empty = s.empty.reshape(4, 32, 32)
+    assert empty[2, :5].all() and not empty[2, 5:].any() and not empty[[0, 1, 3]].any()
+
+
+def test_dates_are_scaled_like_the_pixels_of_one_date(dated):
+    dataset, saved = dated
+    one, s = data.load_segment_inputs(dataset, saved, TASK, crop_size=32), data.load_segment_dates(dataset, saved, TASK)
+    scaling = data.band_scaling(one)
+
+    for a, b in zip(data.band_scaling(s), scaling):
+        np.testing.assert_allclose(a, b)
+    np.testing.assert_allclose(data.scale_dates(s, *scaling).images[0, s.positions[:100]],
+                               data.scale(one, *scaling).pixels[:100], atol=5e-3)

@@ -2,7 +2,7 @@
 
 - Mean and spread of each band over the segment.
 - A square crop around it, 0 outside the segment, with the segment's mask as an extra channel.
-- The values of its pixels, of which a model draws some at random.
+- The values of its pixels, of which a model draws some at random. Also on the other dates of the same place.
 
 Segments come from predict_sam3_segments.py. They have no names: a segment's crop is the most common label inside it.
 """
@@ -20,6 +20,7 @@ from finetuning.data import S2_REFLECTANCE_SCALE
 MIN_LABELLED = 0.5  # share of a segment that needs a label, for training and for scoring
 MIN_PURITY = 0.8  # share of the labelled pixels that must be one crop, for training only
 CROP_SIZE = 64
+MAX_DATES = 5  # images of one place
 
 
 # --- which segments, and their crops ----------------------------------------
@@ -118,6 +119,10 @@ class SegmentInputs:
     def __len__(self) -> int:
         return len(self.starts)
 
+    @property
+    def bands(self) -> int:
+        return self.pixels.shape[1]
+
 
 def load_segment_inputs(dataset, saved, task: str, crop_size: int = CROP_SIZE) -> SegmentInputs:
     """dataset: one split of the task. saved: the file of predict_sam3_segments.py for that split, or some of its tiles."""
@@ -156,3 +161,62 @@ def scale(inputs: SegmentInputs, mean: np.ndarray, std: np.ndarray) -> SegmentIn
         block[:, :channels] = (block[:, :channels] - mean[:, None, None]) / std[:, None, None] * block[:, channels:]
     pixels = ((inputs.pixels - mean) / std).astype(np.float16)
     return replace(inputs, stats=stats, crops=crops, pixels=pixels)
+
+
+# --- all dates of a place ---------------------------------------------------
+
+
+@dataclass
+class SegmentDates:
+    """S segments and the images of their places on all dates. A segment's outline comes from one tile, table["tile"]."""
+
+    table: dict[str, np.ndarray]
+    positions: np.ndarray  # (P,) pixel numbers in the flattened image, segment after segment
+    starts: np.ndarray  # (S,) where a segment's positions start
+    dates: np.ndarray  # (S, MAX_DATES) the tile of the same place on each date, in the order of time; -1 for none
+    images: np.ndarray  # (N, H * W, C) float16
+    empty: np.ndarray  # (N, H * W) True for pixels without data
+
+    def __len__(self) -> int:
+        return len(self.starts)
+
+    @property
+    def bands(self) -> int:
+        return self.images.shape[2]
+
+    @property
+    def pixels(self) -> np.ndarray:
+        """(P, C) the pixels of the segments in the images they were outlined on."""
+        return self.images[np.repeat(self.table["tile"], self.table["area"]), self.positions]
+
+
+def load_segment_dates(dataset, saved, task: str) -> SegmentDates:
+    """Like load_segment_inputs. Dates that are not among the tiles of `saved` are missing.
+
+    The last part of a sample's name counts the dates of its place. In m-SA-crop-type it follows time; the dates
+    themselves are not known.
+    """
+    spec = DATASETS[task]
+    table = segment_table(saved["segments"], saved["classes"], saved["places"], len(spec.class_names))
+    n_tiles, n_pixels = len(saved["rows"]), saved["segments"][0].size
+    images = np.zeros((n_tiles, n_pixels, len(spec.names)), dtype=np.float16)
+    empty = np.zeros((n_tiles, n_pixels), dtype=bool)
+    _, place = np.unique(saved["places"], return_inverse=True)
+    tile_on = np.full((place.max() + 1, MAX_DATES), -1)
+    for tile, row in enumerate(saved["rows"]):
+        sample = dataset[int(row)]
+        bands = raw_bands(sample, task).reshape(len(spec.names), -1)
+        images[tile], empty[tile] = bands.T / S2_REFLECTANCE_SCALE, (bands == 0).all(axis=0)
+        tile_on[place[tile], int(sample.sample_name.rsplit("_", 1)[-1])] = tile
+    outlines = saved["segments"].reshape(n_tiles, -1)
+    positions = [np.flatnonzero(outlines[tile] == number) for tile, number in zip(table["tile"], table["number"])]
+    return SegmentDates(table, np.concatenate(positions), np.cumsum(table["area"]) - table["area"],
+                        tile_on[place[table["tile"]]], images, empty)
+
+
+def scale_dates(inputs: SegmentDates, mean: np.ndarray, std: np.ndarray) -> SegmentDates:
+    """Like scale()."""
+    images = np.empty_like(inputs.images)
+    for tile, image in enumerate(inputs.images):
+        images[tile] = (image - mean.astype(np.float32)) / std.astype(np.float32)
+    return replace(inputs, images=images)
